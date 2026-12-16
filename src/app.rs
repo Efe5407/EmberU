@@ -42,6 +42,7 @@ impl Tab {
 }
 #[derive(Clone, Copy)]
 pub enum Job {
+    Resolver,
     Page,
     Related,
     More,
@@ -343,6 +344,22 @@ impl App {
             self.request(Job::More, move || api::feed(&p, &token))
         }
     }
+    pub fn resolve_once(&mut self) {
+        let Page::Watch(id) = self.tab().page.clone() else {
+            return;
+        };
+        let cap = self.prefs.quality;
+        self.player = None;
+        self.current().busy = true;
+        self.current().paused = false;
+        self.current().data.error.clear();
+        self.request(Job::Resolver, move || {
+            Ok(Data {
+                streams: Some(api::fallback(&id, cap)?),
+                ..Default::default()
+            })
+        });
+    }
 
     pub fn drain(&mut self) {
         while let Ok((id, kind, result)) = self.rx.try_recv() {
@@ -350,7 +367,7 @@ impl App {
                 continue;
             };
             let t = &mut self.tabs[n];
-            if matches!(kind, Job::Page) {
+            if matches!(kind, Job::Page | Job::Resolver) {
                 t.busy = false
             }
             if matches!(kind, Job::More | Job::Comments) {
@@ -368,6 +385,12 @@ impl App {
                 }
             };
             match kind {
+                Job::Resolver => {
+                    t.data.streams = d.streams;
+                    if n == self.active && !t.paused {
+                        self.start()
+                    }
+                }
                 Job::Page => {
                     if let Some(video) = &d.video {
                         d.channel_id = video.owner.clone();

@@ -808,6 +808,20 @@ impl App {
         }
     }
     fn video(&mut self, ui: &mut Ui) {
+        if !self.full
+            && !self.tab().busy
+            && self.tab().data.streams.as_ref().is_some_and(|s| {
+                s.quality != "yt-dlp" && (s.limited || !self.tab().data.error.is_empty())
+            })
+        {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(txt("YouTube may limit playback of this stream.", 14., BODY));
+                if ui.button("Use yt-dlp for this video").clicked() {
+                    self.resolve_once()
+                }
+            });
+            ui.add_space(6.);
+        }
         let w = ui.available_width();
         let h = if self.full {
             (ui.available_height() - 63.).max(120.)

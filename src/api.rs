@@ -21,6 +21,7 @@ pub struct Streams {
     pub video: String,
     pub audio: Option<String>,
     pub quality: String,
+    pub limited: bool,
 }
 #[derive(Default, Debug)]
 pub struct Data {
@@ -354,11 +355,11 @@ pub fn comments(token: &str) -> Result<Data> {
     }
     Ok(d)
 }
-fn accessible(url: &str) -> bool {
+fn accessible(url: &str, offset: u64) -> bool {
     url.starts_with("https://")
         && HTTP
             .get(url)
-            .header("Range", "bytes=0-1023")
+            .header("Range", format!("bytes={offset}-{}", offset + 1023))
             .call()
             .is_ok_and(|r| {
                 matches!(r.status().as_u16(), 200 | 206)
@@ -401,19 +402,32 @@ fn streams(r: &V, cap: u32, client: &str) -> Option<Streams> {
         } else {
             None
         };
-        if accessible(&url) && audio.as_ref().is_none_or(|a| accessible(a)) {
+        if accessible(&url, 0) && audio.as_ref().is_none_or(|a| accessible(a, 0)) {
+            // Some servers return the first minute successfully but refuse seeks.
+            let mid = s(&video["contentLength"])
+                .parse::<u64>()
+                .unwrap_or_default()
+                / 2;
+            let limited = mid > 1024 && !accessible(&url, mid);
             return Some(Streams {
                 video: url,
                 audio,
                 quality: format!("{}p · {client}", height(video)),
+                limited,
             });
         }
     }
     None
 }
-fn fallback(id: &str, cap: u32) -> Result<Streams> {
+pub fn fallback(id: &str, cap: u32) -> Result<Streams> {
     use std::os::windows::process::CommandExt;
     let exe = std::env::current_exe()?.with_file_name("yt-dlp.exe");
+    #[cfg(test)]
+    let exe = if exe.is_file() {
+        exe
+    } else {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/yt-dlp.exe")
+    };
     let output = std::process::Command::new(exe)
         .creation_flags(0x08000000)
         .args([
@@ -445,6 +459,7 @@ fn fallback(id: &str, cap: u32) -> Result<Streams> {
         video,
         audio: lines.next().map(String::from),
         quality: "yt-dlp".into(),
+        limited: false,
     })
 }
 pub fn watch(id: &str, cap: u32, client: &str, allow_fallback: bool) -> Result<Data> {
@@ -510,7 +525,11 @@ pub fn watch(id: &str, cap: u32, client: &str, allow_fallback: bool) -> Result<D
                 .copied()
                 .find(|x| *x == c)
                 .unwrap_or("IOS");
-            d.streams = Some(st);
+            d.streams = Some(if st.limited && allow_fallback {
+                fallback(id, cap)?
+            } else {
+                st
+            });
             d.error.clear();
             return Ok(d);
         }

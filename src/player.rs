@@ -124,7 +124,7 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64) -> Result<()> {
     let weak = Arc::downgrade(sh);
     let mut opts = ff::Dictionary::new();
     // Media servers can reject open-ended byte ranges. Keep requests bounded.
-    opts.set("request_size", "1048576");
+    opts.set("request_size", "262144");
     opts.set("initial_request_size", "262144");
     opts.set("rw_timeout", "12000000");
     opts.set("protocol_whitelist", "https,tls,tcp,file,crypto");
@@ -371,7 +371,7 @@ mod tests {
                 if im.is_some() {
                     frames += 1
                 }
-                if t > pos + 1. && frames > 3 {
+                if t > pos + 3. && frames > 3 {
                     println!("received {frames} frames at {t:.3}");
                     let time = p.poll(true, 0.).0;
                     thread::sleep(Duration::from_millis(150));
@@ -382,5 +382,28 @@ mod tests {
             }
         }
         Ok(())
+    }
+    #[test]
+    #[ignore = "uses the bundled resolver and the default audio device at zero volume"]
+    fn resolved_seek() -> Result<()> {
+        let streams = crate::api::fallback("aqz-KE-bpKQ", 1080)?;
+        let player = Player::start(&egui::Context::default(), streams, 300., 0., false, 635.);
+        let begin = std::time::Instant::now();
+        let mut frames = 0;
+        loop {
+            let (t, _, im, err, done) = player.poll(false, 0.);
+            if let Some(e) = err {
+                anyhow::bail!("{e}")
+            }
+            if im.is_some() {
+                frames += 1
+            }
+            if t >= 303. && frames > 5 {
+                println!("resolved seek: {frames} frames at {t:.3}");
+                return Ok(());
+            }
+            ensure!(!done && begin.elapsed().as_secs() < 45, "timeout at {t}");
+            nap()
+        }
     }
 }
