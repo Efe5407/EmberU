@@ -102,6 +102,8 @@ impl Page {
 }
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
 pub struct Item {
+    #[serde(skip)]
+    pub progress: f32,
     pub id: String,
     pub title: String,
     pub channel: String,

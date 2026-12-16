@@ -160,6 +160,7 @@ impl Store {
             let pos: f64 = r.get(1)?;
             let duration: f64 = r.get(2)?;
             if duration > 0. {
+                i.progress = (pos / duration).clamp(0., 1.) as f32;
                 i.info = if pos >= duration * 0.95 {
                     "Watched".into()
                 } else {

@@ -217,6 +217,12 @@ impl App {
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.x = 4.;
                             let start = ui.cursor().min;
+                            let changed = ui.data_mut(|d| {
+                                let last =
+                                    d.get_temp_mut_or_default::<u64>(Id::unique("visible-tab"));
+                                let new = self.tab().id;
+                                std::mem::replace(last, new) != new
+                            });
                             for (i, t) in self.tabs.iter().enumerate() {
                                 let (r, _) =
                                     ui.allocate_exact_size(vec2(width, 34.), Sense::hover());
@@ -258,7 +264,7 @@ impl App {
                                 if hit.middle_clicked() || x.clicked() || x.middle_clicked() {
                                     close = Some(i)
                                 }
-                                if active && ui.ctx().input(|i| i.time) < 0.2 {
+                                if active && changed {
                                     hit.scroll_to_me(None)
                                 }
                             }
@@ -374,7 +380,8 @@ impl App {
             });
     }
 
-    fn grid(&mut self, ui: &mut Ui, items: &[Item], list: Option<i64>) {
+    // True when an edit replaced the tab's items with a fresh database query.
+    fn grid(&mut self, ui: &mut Ui, items: &[Item], list: Option<i64>) -> bool {
         let gap = 18.;
         let cols = (((ui.available_width() + gap) / 278.).floor() as usize).clamp(1, 7);
         let width = ((ui.available_width() - gap * (cols - 1) as f32) / cols as f32).floor();
@@ -428,6 +435,18 @@ impl App {
                     }
                 } else if let Some(t) = tex {
                     cover(ui, &t, image, 8)
+                }
+                if i.progress > 0. {
+                    let track = Rect::from_min_size(
+                        image.left_bottom() + vec2(6., -5.),
+                        vec2(width - 12., 3.),
+                    );
+                    p.rect_filled(track, 2, Color32::from_black_alpha(160));
+                    p.rect_filled(
+                        track.with_max_x(track.left() + track.width() * i.progress),
+                        2,
+                        ACCENT,
+                    );
                 }
                 if !i.duration.is_empty() {
                     let g = p.layout_no_wrap(i.duration.clone(), med(12.), WHITE);
@@ -484,11 +503,13 @@ impl App {
         }
         if let Some((id, item, dir)) = edit {
             self.check(self.db.edit(id, &item, dir));
-            self.refresh_local()
+            self.refresh_local();
+            return true;
         }
         if let Some((p, new)) = open {
             self.open(p, new)
         }
+        false
     }
     fn preferences(&mut self, ui: &mut Ui) {
         heading(ui, "Settings");
@@ -716,9 +737,23 @@ impl App {
         } else {
             None
         };
-        let items = self.tab().data.items.clone();
-        self.grid(ui, &items, id);
+        self.results_grid(ui, id);
         self.pagination(ui)
+    }
+
+    fn results_grid(&mut self, ui: &mut Ui, list: Option<i64>) {
+        // Borrowing the entire feed through self while painting would require
+        // cloning every string on every frame. Return it to the originating tab.
+        let id = self.tab().id;
+        let items = std::mem::take(&mut self.current().data.items);
+        if self.grid(ui, &items, list) {
+            return;
+        }
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id)
+            && t.data.items.is_empty()
+        {
+            t.data.items = items;
+        }
     }
 
     fn seek(&mut self, t: f64) {
@@ -743,6 +778,36 @@ impl App {
         }
     }
     fn watch(&mut self, ui: &mut Ui) {
+        let w = ui.available_width();
+        let id = self.tab().id;
+        if !self.full && w >= 960. {
+            let side = (w * 0.27).clamp(280., 370.);
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(w - side - 24.);
+                    self.video(ui);
+                });
+                ui.add_space(8.);
+                if self.tab().id == id && !self.tab().data.items.is_empty() {
+                    ui.vertical(|ui| {
+                        ui.set_width(side);
+                        cap(ui, "UP NEXT");
+                        ui.add_space(10.);
+                        self.results_grid(ui, None);
+                    });
+                }
+            });
+        } else {
+            self.video(ui);
+            if !self.full && self.tab().id == id && !self.tab().data.items.is_empty() {
+                ui.add_space(22.);
+                heading(ui, "Up next");
+                ui.add_space(14.);
+                self.results_grid(ui, None);
+            }
+        }
+    }
+    fn video(&mut self, ui: &mut Ui) {
         let w = ui.available_width();
         let h = if self.full {
             (ui.available_height() - 63.).max(120.)
@@ -863,8 +928,7 @@ impl App {
             if self.save_menu {
                 card().show(ui, |ui| {
                     for (n, s) in self.tab().lists.clone() {
-                        if ui.button(&s).clicked() {
-                            self.check(self.db.add(n, &video));
+                        if ui.button(&s).clicked() && self.check(self.db.add(n, &video)).is_some() {
                             self.notify(format!("Saved to {s}"));
                             self.save_menu = false;
                         }
@@ -890,13 +954,6 @@ impl App {
             }
             self.pagination(ui);
         }
-        if !self.tab().data.items.is_empty() {
-            ui.add_space(22.);
-            heading(ui, "Up next");
-            ui.add_space(14.);
-            let rows = self.tab().data.items.clone();
-            self.grid(ui, &rows, None);
-        }
     }
 }
 impl eframe::App for App {
@@ -908,6 +965,11 @@ impl eframe::App for App {
         }
     }
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        self.draw(ui)
+    }
+}
+impl App {
+    fn draw(&mut self, ui: &mut Ui) {
         let prev = self.prefs.clone();
         self.drain();
         self.shortcuts();
@@ -983,5 +1045,96 @@ impl eframe::App for App {
         if prev != self.prefs {
             self.check(self.db.save(&self.prefs));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shell_and_navigation() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "retube-shell-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        let db = crate::store::Store::open(&dir)?;
+        let ctx = Context::default();
+        crate::style::setup(&ctx);
+        let mut app = App::new(
+            ctx.clone(),
+            db,
+            Default::default(),
+            Backdrop::Solid,
+            Page::History,
+        );
+        app.open(Page::Settings, false);
+        app.open(Page::Playlists, true);
+        assert_eq!(app.tabs.len(), 2);
+        app.switch(0);
+        app.travel(true);
+        assert_eq!(app.tab().page, Page::History);
+        app.travel(false);
+        assert_eq!(app.tab().page, Page::Settings);
+        app.close(0);
+        assert_eq!(app.tab().page, Page::Playlists);
+        for width in [820., 1280., 1920.] {
+            for page in [
+                Page::Settings,
+                Page::Playlists,
+                Page::History,
+                Page::Home,
+                Page::Watch("sample".into()),
+                Page::Search("Rust".into(), Filters::default()),
+            ] {
+                app.current().page = page.clone();
+                app.current().data.items = (0..8)
+                    .map(|n| Item {
+                        id: n.to_string(),
+                        title: format!("Sample title {n}"),
+                        duration: "10:12".into(),
+                        channel: "Example channel".into(),
+                        ..Default::default()
+                    })
+                    .collect();
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 800.))),
+                    ..Default::default()
+                };
+                let _ = ctx.run_ui(input.clone(), |ui| app.draw(ui));
+                let out = ctx.run_ui(input, |ui| app.draw(ui));
+                let labels: Vec<_> = out
+                    .shapes
+                    .iter()
+                    .filter_map(|s| {
+                        if let Shape::Text(t) = &s.shape {
+                            Some((t.galley.text(), t.pos))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                assert!(labels.iter().any(|(t, _)| *t == "ReTube"));
+                if page == Page::Home {
+                    assert!(
+                        labels
+                            .iter()
+                            .any(|(t, pos)| *t == "Sample title 0" && pos.x > 232. && pos.y < 650.)
+                    )
+                }
+                if page == Page::Settings {
+                    assert!(!labels.iter().any(|(t, _)| *t == "Search YouTube"))
+                }
+                assert!(!ctx.tessellate(out.shapes, out.pixels_per_point).is_empty());
+            }
+        }
+        drop(app);
+        for name in ["library.sqlite3", "settings.json"] {
+            std::fs::remove_file(dir.join(name))?
+        }
+        std::fs::remove_dir(dir)?;
+        Ok(())
     }
 }

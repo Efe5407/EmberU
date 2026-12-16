@@ -9,6 +9,28 @@ mod ui;
 include!("backdrop.rs");
 
 use eframe::egui::*;
+fn window_icon() -> IconData {
+    let mut rgba = Vec::with_capacity(64 * 64 * 4);
+    for y in 0..64i32 {
+        for x in 0..64i32 {
+            let dx = (x - x.clamp(18, 45)).abs();
+            let dy = (y - y.clamp(18, 45)).abs();
+            let pixel = if dx * dx + dy * dy > 18 * 18 {
+                [0, 0, 0, 0]
+            } else if x >= 24 && (y - 32).abs() * 5 <= (48 - x) * 3 {
+                [28, 32, 38, 255]
+            } else {
+                style::ACCENT.to_array()
+            };
+            rgba.extend(pixel);
+        }
+    }
+    IconData {
+        rgba,
+        width: 64,
+        height: 64,
+    }
+}
 fn main() -> anyhow::Result<()> {
     let root = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
         .join("ReTube");
@@ -21,6 +43,7 @@ fn main() -> anyhow::Result<()> {
         .and_then(model::Page::parse)
         .unwrap_or_default();
     let viewport = ViewportBuilder::default()
+        .with_icon(window_icon())
         .with_transparent(true)
         .with_maximized(prefs.maximized)
         .with_inner_size(prefs.size)

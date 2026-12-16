@@ -297,9 +297,11 @@ pub fn feed(page: &Page, token: &str) -> Result<Data> {
     if d.items.is_empty() && token.is_empty() && matches!(page, Page::Home) {
         let mut fallback = feed(
             &Page::Search(
-                "popular videos this week".into(),
+                "popular videos".into(),
                 Filters {
                     kind: 1,
+                    date: 3,
+                    sort: 2,
                     ..Default::default()
                 },
             ),
@@ -447,6 +449,7 @@ fn fallback(id: &str, cap: u32) -> Result<Streams> {
 }
 pub fn watch(id: &str, cap: u32, client: &str, allow_fallback: bool) -> Result<Data> {
     let mut d = Data::default();
+    let mut checked_short = false;
     let first = if client == "Auto" {
         *WORKING.lock().unwrap()
     } else {
@@ -475,6 +478,20 @@ pub fn watch(id: &str, cap: u32, client: &str, allow_fallback: bool) -> Result<D
         );
         if v["title"].is_string() {
             d.duration = s(&v["lengthSeconds"]).parse().unwrap_or_default();
+            // A pasted watch URL can still point to a Short. The dedicated
+            // Shorts route redirects normal videos back to the watch page.
+            if !checked_short && d.duration <= 180.0 {
+                checked_short = true;
+                if let Ok(response) = HTTP
+                    .head(format!("https://www.youtube.com/shorts/{id}"))
+                    .config()
+                    .max_redirects(0)
+                    .build()
+                    .call()
+                {
+                    ensure!(!response.status().is_success(), "Shorts are unsupported");
+                }
+            }
             d.title = s(&v["title"]);
             d.description = s(&v["shortDescription"]);
             d.video = Some(Item {
@@ -530,6 +547,20 @@ mod tests {
         let d = feed(&p, "")?;
         println!("search {} {}", d.items.len(), d.more.len());
         assert!(!d.items.is_empty());
+        assert!(!feed(&p, &d.more)?.items.is_empty());
+        let channels = feed(
+            &Page::Search(
+                "Fireship".into(),
+                Filters {
+                    kind: 2,
+                    ..Default::default()
+                },
+            ),
+            "",
+        )?;
+        assert!(channels.items.iter().any(|i| i.is_channel));
+        let image = thumbnail(&d.items[0].thumb)?;
+        assert!(image.resolution()[0] <= 320);
         let id = "aqz-KE-bpKQ";
         let d = watch(id, 720, "Auto", false)?;
         println!("{} {:?}", d.title, d.streams.as_ref().map(|x| &x.quality));
@@ -539,9 +570,16 @@ mod tests {
         let c = comments(&d.more)?;
         println!("comments {} {}", c.comments.len(), c.more.len());
         assert!(!c.comments.is_empty());
+        assert!(!comments(&c.more)?.comments.is_empty());
+        let mut profile = crate::store::Profile::default();
+        profile.seeds.push(id.into());
+        profile.watched.insert(d.items[0].id.clone(), true);
+        let recs = home(profile)?;
+        assert_eq!(recs.title, "Based on your history");
+        assert!(!recs.items.iter().any(|v| v.id == d.items[0].id));
         for p in [
-            Page::Channel("@rustlang".into(), String::new()),
-            Page::Channel("@rustlang".into(), "async".into()),
+            Page::Channel("@Fireship".into(), String::new()),
+            Page::Channel("@Fireship".into(), "rust".into()),
             Page::Home,
             Page::Remote("PLu0W_9lII9agICnT8t4iYVSZ3eykIAOME".into()),
         ] {

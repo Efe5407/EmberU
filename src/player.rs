@@ -106,10 +106,26 @@ impl Player {
 fn nap() {
     thread::sleep(Duration::from_millis(3))
 }
+// The convenience iterator treats terminal network errors as EOF. Surface
+// those errors so a failed download doesn't mark a video as fully watched.
+fn read_packet(input: &mut format::context::Input, index: usize) -> Result<Option<ff::Packet>> {
+    loop {
+        let mut packet = ff::Packet::empty();
+        match packet.read(input) {
+            Ok(()) if packet.stream() == index => return Ok(Some(packet)),
+            Ok(()) | Err(ff::Error::InvalidData) => continue,
+            Err(ff::Error::Eof) => return Ok(None),
+            Err(e) => return Err(e).context("reading stream"),
+        }
+    }
+}
 fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64) -> Result<()> {
     ff::init()?;
     let weak = Arc::downgrade(sh);
     let mut opts = ff::Dictionary::new();
+    // Media servers can reject open-ended byte ranges. Keep requests bounded.
+    opts.set("request_size", "1048576");
+    opts.set("initial_request_size", "262144");
     opts.set("rw_timeout", "12000000");
     opts.set("protocol_whitelist", "https,tls,tcp,file,crypto");
     let mut input = format::input_with_interrupt_and_dictionary(
@@ -199,10 +215,7 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64) -> Result<()> {
             if sh.stop.load(Relaxed) {
                 return Ok(());
             }
-            let packet = input
-                .packets()
-                .find(|(s, _)| s.index() == index)
-                .map(|(_, p)| p);
+            let packet = read_packet(&mut input, index)?;
             if let Some(p) = &packet {
                 dec.send_packet(p)?
             } else {
@@ -275,10 +288,7 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64) -> Result<()> {
             if sh.stop.load(Relaxed) {
                 return Ok(());
             }
-            let packet = input
-                .packets()
-                .find(|(s, _)| s.index() == index)
-                .map(|(_, p)| p);
+            let packet = read_packet(&mut input, index)?;
             if let Some(p) = &packet {
                 dec.send_packet(p)?
             } else {
@@ -334,4 +344,43 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64) -> Result<()> {
         ensure!(!first, "no video frames");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "uses YouTube and the default WASAPI device at zero volume"]
+    fn live_playback() -> Result<()> {
+        let data = crate::api::watch("aqz-KE-bpKQ", 720, "Auto", false)?;
+        let streams = data.streams.context(data.error)?;
+        let ctx = egui::Context::default();
+        for pos in [0., 42.] {
+            let p = Player::start(&ctx, streams.clone(), pos, 0., false, data.duration);
+            let begin = std::time::Instant::now();
+            let mut frames = 0;
+            loop {
+                let (t, _, im, err, done) = p.poll(false, 0.);
+                if let Some(e) = err {
+                    anyhow::bail!("{e}")
+                }
+                ensure!(
+                    !done && begin.elapsed().as_secs() < 30,
+                    "timeout at {t} with {frames} frames"
+                );
+                if im.is_some() {
+                    frames += 1
+                }
+                if t > pos + 1. && frames > 3 {
+                    println!("received {frames} frames at {t:.3}");
+                    let time = p.poll(true, 0.).0;
+                    thread::sleep(Duration::from_millis(150));
+                    assert_eq!(p.poll(true, 0.).0, time);
+                    break;
+                }
+                nap()
+            }
+        }
+        Ok(())
+    }
 }
