@@ -24,7 +24,7 @@ Single source of truth for behaviour. Visual rules live in `docs/DESIGN.md` (cop
 
 ```
 src/
-  main.rs        entry, CLI (retube:// links, --watch URL), window setup, acrylic backdrop
+  main.rs        entry, CLI (--watch URL opens a tab with that video), window setup, acrylic backdrop
   app.rs         App state, tabs, navigation
   style.rs       palette + fastframe theme (from UnityManual)
   api/           InnerTube client: search, video, comments, channel, playlist, recommendations
@@ -61,7 +61,7 @@ src/
 ## Persistence
 
 - SQLite (`rusqlite`, bundled): `subscriptions`, `playlists`, `playlist_items`, `history` (video, title, channel, watched_at, position_sec, duration_sec), `cache` (json blobs w/ expiry).
-- `settings.json` in `%LOCALAPPDATA%/ReTube`: window, volume, max quality, reduced motion, clipboard watch, client override.
+- `settings.json` in `%LOCALAPPDATA%/ReTube`: window, volume, max quality, reduced motion, client override.
 
 ## RAM budget rules
 
@@ -70,11 +70,11 @@ src/
 - No background polling; refresh only on demand/visibility.
 - No image caching on disk beyond SQLite metadata.
 
-## Integration
+## Links in and out
 
-- `retube://watch?v=…` protocol registered in HKCU; single-instance forwarding (second launch opens tab in running window).
-- Clipboard watcher (Settings toggle): YouTube link copied → toast → open in new tab.
-- Browser userscript (ViolentMonkey) rewriting youtube links to `retube://` — shipped in `integrations/`.
+- No URL-protocol handler and no userscript. YouTube links arrive by manual copy/paste into a tab's URL field.
+- A tab's URL field (copy/paste only) accepts any youtube.com / youtu.be / music.youtube.com link and extracts the video, channel or playlist id; a pasted non-YouTube link gives a subtle red flash/shake in the field.
+- Ctrl+V pressed anywhere in the app with a YouTube link on the clipboard opens it in the new tab (Ctrl+Shift+V stays plain paste in fields).
 
 ## Milestones
 
@@ -82,4 +82,4 @@ src/
 - M1: API client — search (videos/channels + filters), video details, comments, channel videos, in-channel search.
 - M2: Player — audio + video sync, seek, volume, quality cap, fullscreen-ish watch page.
 - M3: Library — subscriptions, playlists, history/resume, SQLite.
-- M4: Home recommendations, retube:// protocol, clipboard watcher, release build.
+- M4: Home recommendations, `--watch URL` CLI, release build.
