@@ -1,0 +1,468 @@
+use crate::{
+    Backdrop,
+    api::{self, Data},
+    model::*,
+    player::Player,
+    store::{Settings, Store},
+};
+use anyhow::Result;
+use eframe::egui::*;
+use std::{
+    collections::{HashSet, VecDeque},
+    sync::mpsc::{self, Receiver, Sender},
+    time::Instant,
+};
+
+#[derive(Default)]
+pub struct Tab {
+    pub id: u64,
+    pub page: Page,
+    pub past: Vec<Page>,
+    pub future: Vec<Page>,
+    pub query: String,
+    pub local_query: String,
+    pub data: Data,
+    pub busy: bool,
+    pub loading_more: bool,
+    pub pos: f64,
+    pub paused: bool,
+    pub related_error: String,
+    pub recent: Vec<Item>,
+    pub lists: Vec<(i64, String)>,
+    pub subscribed: bool,
+}
+impl Tab {
+    pub fn title(&self) -> &str {
+        if self.data.title.is_empty() || self.page == Page::Home {
+            self.page.label()
+        } else {
+            &self.data.title
+        }
+    }
+}
+#[derive(Clone, Copy)]
+pub enum Job {
+    Page,
+    Related,
+    More,
+    Comments,
+}
+type Reply = (u64, Job, Result<Data>);
+type Bitmap = (u64, String, Option<ColorImage>);
+
+#[derive(Default)]
+pub struct Spring {
+    pub value: f32,
+    speed: f32,
+}
+impl Spring {
+    pub fn step(&mut self, ctx: &Context, target: f32, reduced: bool) -> f32 {
+        let dt = ctx.input(|i| i.stable_dt.min(0.05));
+        let offset = self.value - target;
+        if reduced || (offset.abs() < 0.1 && self.speed.abs() < 1.) {
+            self.value = target;
+            self.speed = 0.;
+            return target;
+        }
+        let omega = std::f32::consts::TAU / 0.33;
+        let next = (self.speed + omega * offset) * dt;
+        let decay = (-omega * dt).exp();
+        self.value = target + (offset + next) * decay;
+        self.speed = (self.speed - omega * next) * decay;
+        ctx.request_repaint();
+        self.value
+    }
+}
+pub struct App {
+    pub ctx: Context,
+    pub db: Store,
+    pub prefs: Settings,
+    pub backdrop: Backdrop,
+    pub tabs: Vec<Tab>,
+    pub active: usize,
+    serial: u64,
+    tx: Sender<Reply>,
+    rx: Receiver<Reply>,
+    images: Sender<Bitmap>,
+    results: Receiver<Bitmap>,
+    pending: HashSet<(u64, String)>,
+    textures: VecDeque<(u64, String, Option<TextureHandle>)>,
+    pub player: Option<Player>,
+    pub frame: Option<TextureHandle>,
+    pub full: bool,
+    pub seeking: Option<f64>,
+    last_save: Instant,
+    pub sidebar: Spring,
+    pub indicator: Spring,
+    pub name: String,
+    pub flash: Option<Instant>,
+    pub notice: Option<(Instant, String)>,
+    pub focus: bool,
+    pub save_menu: bool,
+    pub error: Option<String>,
+    pub url_text: String,
+}
+impl App {
+    pub fn new(ctx: Context, db: Store, prefs: Settings, backdrop: Backdrop, page: Page) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let (images, results) = mpsc::channel();
+        let width = if prefs.sidebar { 232. } else { 0. };
+        let mut a = Self {
+            ctx,
+            db,
+            prefs,
+            backdrop,
+            tabs: vec![Tab::default()],
+            active: 0,
+            serial: 0,
+            tx,
+            rx,
+            images,
+            results,
+            pending: Default::default(),
+            textures: Default::default(),
+            player: None,
+            frame: None,
+            full: false,
+            seeking: None,
+            last_save: Instant::now(),
+            sidebar: Spring {
+                value: width,
+                speed: 0.,
+            },
+            indicator: Default::default(),
+            name: String::new(),
+            flash: None,
+            notice: None,
+            focus: false,
+            save_menu: false,
+            error: None,
+            url_text: String::new(),
+        };
+        a.load(page);
+        a
+    }
+    pub fn tab(&self) -> &Tab {
+        &self.tabs[self.active]
+    }
+    pub fn current(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active]
+    }
+    pub fn notify(&mut self, msg: impl Into<String>) {
+        self.notice = Some((Instant::now(), msg.into()));
+        self.ctx.request_repaint()
+    }
+    pub fn check<T>(&mut self, result: Result<T>) -> Option<T> {
+        match result {
+            Ok(x) => Some(x),
+            Err(e) => {
+                self.error = Some(e.to_string());
+                None
+            }
+        }
+    }
+    fn request(&self, kind: Job, task: impl FnOnce() -> Result<Data> + Send + 'static) {
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        let id = self.tab().id;
+        std::thread::spawn(move || {
+            let _ = tx.send((id, kind, task()));
+            ctx.request_repaint()
+        });
+    }
+    pub fn record(&mut self) {
+        let t = self.tab();
+        if let Some(i) = &t.data.video
+            && t.pos > 0.
+        {
+            let result = self.db.record(i, t.pos, t.data.duration);
+            self.check(result);
+        }
+        self.last_save = Instant::now();
+    }
+    pub fn stop(&mut self) {
+        self.record();
+        self.player = None;
+        self.frame = None;
+        self.seeking = None;
+        self.save_menu = false;
+        if self.full {
+            self.toggle_full()
+        }
+        self.current().paused = true;
+    }
+    pub fn toggle_full(&mut self) {
+        self.full = !self.full;
+        self.ctx
+            .send_viewport_cmd(ViewportCommand::Fullscreen(self.full))
+    }
+    pub fn start(&mut self) {
+        let t = self.tab();
+        if let Some(streams) = &t.data.streams {
+            self.player = Some(Player::start(
+                &self.ctx,
+                streams.clone(),
+                t.pos,
+                self.prefs.volume,
+                t.paused,
+                t.data.duration,
+            ));
+            self.last_save = Instant::now();
+        }
+    }
+    pub fn switch(&mut self, n: usize) {
+        if n == self.active {
+            return;
+        }
+        self.stop();
+        self.active = n;
+        self.url_text = self.tab().page.url();
+        self.refresh_local();
+    }
+    pub fn close(&mut self, n: usize) {
+        let id = self.tabs[n].id;
+        self.textures.retain(|x| x.0 != id);
+        if self.tabs.len() == 1 {
+            self.tabs[0].past.clear();
+            self.tabs[0].future.clear();
+            self.load(Page::Home);
+            return;
+        }
+        if n == self.active {
+            self.stop()
+        }
+        self.tabs.remove(n);
+        if n < self.active || self.active == self.tabs.len() {
+            self.active -= 1
+        }
+        self.url_text = self.tab().page.url();
+        self.refresh_local()
+    }
+    pub fn open(&mut self, p: Page, new: bool) {
+        if new {
+            self.tabs.push(Tab::default());
+            self.switch(self.tabs.len() - 1)
+        } else if self.tab().page != p {
+            let t = self.current();
+            t.past.push(t.page.clone());
+            t.future.clear()
+        }
+        self.load(p)
+    }
+    pub fn travel(&mut self, back: bool) {
+        let t = self.current();
+        let p = if back { t.past.pop() } else { t.future.pop() };
+        if let Some(p) = p {
+            if back {
+                t.future.push(t.page.clone())
+            } else {
+                t.past.push(t.page.clone())
+            }
+            self.load(p)
+        }
+    }
+    pub fn refresh_local(&mut self) {
+        let p = self.tab().page.clone();
+        if matches!(p, Page::Playlists | Page::Watch(_))
+            && let Some(lists) = self.check(self.db.lists())
+        {
+            self.current().lists = lists
+        }
+        if matches!(
+            p,
+            Page::Subscriptions | Page::History | Page::List(..) | Page::Home
+        ) && let Some(rows) = self.check(self.db.items(&p))
+        {
+            if p == Page::Home {
+                self.current().recent = rows
+            } else {
+                self.current().data.items = rows
+            }
+        }
+        self.current().subscribed = self.db.subscribed(&self.tab().data.channel_id)
+    }
+    pub fn load(&mut self, p: Page) {
+        self.stop();
+        self.serial += 1;
+        let serial = self.serial;
+        let old = self.tab().id;
+        self.textures.retain(|x| x.0 != old);
+        self.url_text = p.url();
+        self.name.clear();
+        self.error = None;
+        let t = self.current();
+        let query = if let Page::Search(q, _) = &p {
+            q.clone()
+        } else {
+            std::mem::take(&mut t.query)
+        };
+        *t = Tab {
+            id: serial,
+            page: p.clone(),
+            past: std::mem::take(&mut t.past),
+            future: std::mem::take(&mut t.future),
+            query,
+            ..Default::default()
+        };
+        if let Page::Channel(_, q) = &p {
+            t.local_query = q.clone()
+        }
+        self.refresh_local();
+        self.current().busy = true;
+        match p {
+            Page::Watch(id) => {
+                self.current().pos = self.db.position(&id);
+                let prefs = self.prefs.clone();
+                let other = id.clone();
+                self.request(Job::Page, move || {
+                    api::watch(&id, prefs.quality, &prefs.client, prefs.fallback)
+                });
+                self.request(Job::Related, move || api::related(&other));
+            }
+            Page::Home if self.prefs.personalized => {
+                let profile = self.check(self.db.profile()).unwrap_or_default();
+                self.request(Job::Page, move || api::home(profile))
+            }
+            Page::Search(ref q, _) if q.is_empty() => {
+                self.current().busy = false;
+                self.focus = true
+            }
+            Page::Search(..) | Page::Channel(..) | Page::Remote(_) | Page::Home => {
+                self.request(Job::Page, move || api::feed(&p, ""))
+            }
+            _ => self.current().busy = false,
+        }
+    }
+    pub fn more(&mut self) {
+        let p = self.tab().page.clone();
+        let token = self.tab().data.more.clone();
+        self.current().loading_more = true;
+        if matches!(p, Page::Watch(_)) {
+            self.request(Job::Comments, move || api::comments(&token))
+        } else {
+            self.request(Job::More, move || api::feed(&p, &token))
+        }
+    }
+
+    pub fn drain(&mut self) {
+        while let Ok((id, kind, result)) = self.rx.try_recv() {
+            let Some(n) = self.tabs.iter().position(|t| t.id == id) else {
+                continue;
+            };
+            let t = &mut self.tabs[n];
+            if matches!(kind, Job::Page) {
+                t.busy = false
+            }
+            if matches!(kind, Job::More | Job::Comments) {
+                t.loading_more = false
+            }
+            let mut d = match result {
+                Ok(d) => d,
+                Err(e) => {
+                    if matches!(kind, Job::Related | Job::Comments) {
+                        t.related_error = e.to_string()
+                    } else {
+                        t.data.error = e.to_string()
+                    }
+                    continue;
+                }
+            };
+            match kind {
+                Job::Page => {
+                    if let Some(video) = &d.video {
+                        d.channel_id = video.owner.clone();
+                        d.items = std::mem::take(&mut t.data.items);
+                        d.more = std::mem::take(&mut t.data.more);
+                        d.comments = std::mem::take(&mut t.data.comments);
+                    }
+                    t.subscribed = self.db.subscribed(&d.channel_id);
+                    t.data = d;
+                    if n == self.active && !t.paused && t.data.streams.is_some() {
+                        self.start()
+                    }
+                }
+                Job::Related => {
+                    t.data.items = d.items;
+                    t.data.more = d.more
+                }
+                Job::More => {
+                    t.data.items.extend(d.items);
+                    t.data.more = d.more;
+                    t.data.error.clear()
+                }
+                Job::Comments => {
+                    t.data.comments.extend(d.comments);
+                    t.data.more = d.more;
+                    t.related_error.clear()
+                }
+            }
+        }
+        while let Ok((id, url, im)) = self.results.try_recv() {
+            self.pending.remove(&(id, url.clone()));
+            if !self.tabs.iter().any(|t| t.id == id) {
+                continue;
+            }
+            let tex = im.map(|x| {
+                self.ctx
+                    .load_texture("thumbnail", x, TextureOptions::LINEAR)
+            });
+            self.textures.push_back((id, url, tex));
+            if self.textures.len() > 60 {
+                self.textures.pop_front();
+            }
+        }
+        if let Some(player) = &self.player {
+            let (pos, len, im, err, done) = player.poll(self.tab().paused, self.prefs.volume);
+            self.current().pos = pos;
+            self.current().data.duration = len;
+            if let Some(im) = im {
+                if let Some(tex) = &mut self.frame {
+                    tex.set(im, TextureOptions::LINEAR)
+                } else {
+                    self.frame = Some(self.ctx.load_texture("video", im, TextureOptions::LINEAR))
+                }
+            }
+            if let Some(e) = err {
+                self.player = None;
+                self.current().data.error = e;
+                self.current().paused = true
+            } else if done {
+                self.player = None;
+                self.current().paused = true;
+                self.current().pos = len;
+                self.record()
+            } else if !self.tab().paused && self.last_save.elapsed().as_secs() >= 5 {
+                self.record()
+            }
+        }
+    }
+    pub fn thumb(&mut self, url: &str) -> Option<TextureHandle> {
+        if url.is_empty() {
+            return None;
+        }
+        let id = self.tab().id;
+        if let Some(i) = self.textures.iter().position(|x| x.0 == id && x.1 == url) {
+            let entry = self.textures.remove(i)?;
+            let tex = entry.2.clone();
+            self.textures.push_back(entry);
+            return tex;
+        }
+        let url = url.to_string();
+        if self.pending.len() < 5 && self.pending.insert((id, url.clone())) {
+            let tx = self.images.clone();
+            let ctx = self.ctx.clone();
+            std::thread::spawn(move || {
+                let image = api::thumbnail(&url).ok();
+                let _ = tx.send((id, url, image));
+                ctx.request_repaint()
+            });
+        }
+        None
+    }
+}
+impl Drop for App {
+    fn drop(&mut self) {
+        self.record();
+        let _ = self.db.save(&self.prefs);
+    }
+}

@@ -1,0 +1,595 @@
+use crate::model::*;
+use anyhow::{Context, Result, bail, ensure};
+use base64::Engine;
+use serde_json::{Value as V, json};
+use std::{
+    collections::HashSet,
+    sync::{LazyLock, Mutex},
+    time::Duration,
+};
+
+static HTTP: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(18)))
+        .build()
+        .into()
+});
+static WORKING: Mutex<&str> = Mutex::new("IOS");
+pub const CLIENTS: [&str; 4] = ["Auto", "IOS", "ANDROID", "WEB"];
+#[derive(Clone, Debug)]
+pub struct Streams {
+    pub video: String,
+    pub audio: Option<String>,
+    pub quality: String,
+}
+#[derive(Default, Debug)]
+pub struct Data {
+    pub title: String,
+    pub items: Vec<Item>,
+    pub video: Option<Item>,
+    pub description: String,
+    pub duration: f64,
+    pub streams: Option<Streams>,
+    pub error: String,
+    pub comments: Vec<(String, String)>,
+    pub more: String,
+    pub channel_id: String,
+}
+fn post(method: &str, mut body: V, client: &str) -> Result<V> {
+    let version = match client {
+        "IOS" => "21.03.2",
+        "ANDROID" => "21.03.35",
+        _ => "2.20260114.01.00",
+    };
+    body["context"] =
+        json!({"client":{"clientName":client,"clientVersion":version,"hl":"en","gl":"US"}});
+    let mut r = HTTP
+        .post(format!(
+            "https://www.youtube.com/youtubei/v1/{method}?prettyPrint=false"
+        ))
+        .send_json(body)?;
+    Ok(r.body_mut()
+        .with_config()
+        .limit(16 * 1024 * 1024)
+        .read_json()?)
+}
+pub fn thumbnail(url: &str) -> Result<eframe::egui::ColorImage> {
+    let url = if url.starts_with("//") {
+        format!("https:{url}")
+    } else {
+        url.to_owned()
+    };
+    ensure!(url.starts_with("https://"));
+    let bytes = HTTP
+        .get(url)
+        .call()?
+        .body_mut()
+        .with_config()
+        .limit(2 * 1024 * 1024)
+        .read_to_vec()?;
+    let im = image::load_from_memory(&bytes)?;
+    let im = im.thumbnail(im.width().min(320), 320).to_rgba8();
+    Ok(eframe::egui::ColorImage::from_rgba_unmultiplied(
+        [im.width() as _, im.height() as _],
+        &im,
+    ))
+}
+fn s(v: &V) -> String {
+    v.as_str().unwrap_or_default().into()
+}
+fn label(v: &V) -> String {
+    if let Some(t) = v["simpleText"]
+        .as_str()
+        .or(v["content"].as_str())
+        .or(v.as_str())
+    {
+        return t.into();
+    }
+    arr(&v["runs"]).iter().map(|x| s(&x["text"])).collect()
+}
+fn arr(v: &V) -> &[V] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+fn find<'a>(v: &'a V, k: &str) -> Option<&'a V> {
+    match v {
+        V::Object(m) => m.get(k).or_else(|| m.values().find_map(|x| find(x, k))),
+        V::Array(a) => a.iter().find_map(|x| find(x, k)),
+        _ => None,
+    }
+}
+fn get<'a>(v: &'a V, k: &str) -> &'a V {
+    find(v, k).unwrap_or(&V::Null)
+}
+fn excluded(v: &V) -> bool {
+    match v {
+        V::Object(m) => m.iter().any(|(k, x)| match k.as_str() {
+            "reelWatchEndpoint" | "liveBroadcastDetails" | "shortsLockupViewModel" => true,
+            "isLive" | "isLiveContent" | "isUpcoming" => x == true,
+            "url" | "canonicalBaseUrl" => x
+                .as_str()
+                .is_some_and(|t| t.contains("/shorts/") || t.starts_with("/live/")),
+            "style" | "badgeStyle" | "label" | "text" | "iconType" => matches!(
+                x.as_str(),
+                Some(
+                    "LIVE"
+                        | "LIVE NOW"
+                        | "BADGE_STYLE_TYPE_LIVE_NOW"
+                        | "THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE"
+                        | "SHORTS"
+                        | "YOUTUBE_SHORTS_FILL"
+                )
+            ),
+            _ => excluded(x),
+        }),
+        V::Array(a) => a.iter().any(excluded),
+        _ => false,
+    }
+}
+fn thumb(v: &V) -> String {
+    let a = arr(v);
+    s(&a.iter()
+        .find(|x| x["width"].as_u64().unwrap_or(0) >= 300)
+        .or(a.last())
+        .unwrap_or(&V::Null)["url"])
+}
+fn item(v: &V, kind: &str) -> Option<Item> {
+    if excluded(v) {
+        return None;
+    }
+    let mut i = Item::default();
+    if kind == "lockupViewModel" {
+        if v["contentType"] != "LOCKUP_CONTENT_TYPE_VIDEO" {
+            return None;
+        }
+        i.id = s(&v["contentId"]);
+        let meta = &v["metadata"]["lockupMetadataViewModel"];
+        i.title = label(&meta["title"]);
+        let rows = &meta["metadata"]["contentMetadataViewModel"]["metadataRows"];
+        let row = |n: usize| {
+            arr(&rows[n]["metadataParts"])
+                .iter()
+                .map(|p| label(&p["text"]))
+                .collect::<Vec<_>>()
+                .join(" · ")
+        };
+        if arr(rows).len() > 1 {
+            i.channel = row(0);
+            i.info = row(1)
+        } else {
+            i.info = row(0)
+        }
+        i.owner = s(get(meta, "browseId"));
+        i.thumb = thumb(get(&v["contentImage"], "sources"));
+        i.duration = label(&get(v, "thumbnailBadgeViewModel")["text"]);
+    } else {
+        i.is_channel = kind == "channelRenderer";
+        i.id = s(&v[if i.is_channel { "channelId" } else { "videoId" }]);
+        i.title = label(&v["title"]);
+        i.thumb = thumb(&v["thumbnail"]["thumbnails"]);
+        let by = if v["ownerText"].is_null() {
+            &v["shortBylineText"]
+        } else {
+            &v["ownerText"]
+        };
+        i.channel = label(by);
+        i.owner = s(get(by, "browseId"));
+        i.duration = label(&v["lengthText"]);
+        i.info = if i.is_channel {
+            label(&v["subscriberCountText"])
+        } else {
+            [
+                label(&v["shortViewCountText"]),
+                label(&v["publishedTimeText"]),
+            ]
+            .into_iter()
+            .filter(|x| !x.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
+        };
+    }
+    (!i.id.is_empty() && !i.title.is_empty()).then_some(i)
+}
+fn collect(v: &V, out: &mut Data, seen: &mut HashSet<String>) {
+    match v {
+        V::Object(m) => {
+            for (k, x) in m {
+                match k.as_str() {
+                    "videoRenderer"
+                    | "gridVideoRenderer"
+                    | "compactVideoRenderer"
+                    | "playlistVideoRenderer"
+                    | "channelRenderer"
+                    | "lockupViewModel" => {
+                        if let Some(i) = item(x, k)
+                            && seen.insert(i.id.clone())
+                        {
+                            out.items.push(i)
+                        }
+                    }
+                    "continuationItemRenderer" => {
+                        out.more = s(&get(x, "continuationCommand")["token"])
+                    }
+                    "adSlotRenderer"
+                    | "promotedSparklesWebRenderer"
+                    | "reelShelfRenderer"
+                    | "shortsLockupViewModel"
+                    | "shelfRenderer"
+                    | "richShelfRenderer"
+                    | "promotedVideoRenderer" => (),
+                    _ => collect(x, out, seen),
+                }
+            }
+        }
+        V::Array(a) => {
+            for x in a {
+                collect(x, out, seen)
+            }
+        }
+        _ => (),
+    }
+}
+fn params(f: Filters) -> String {
+    let mut bytes = vec![];
+    if f.sort > 0 {
+        bytes.extend([8, [0, 2, 3, 1][f.sort]])
+    }
+    let mut filter = vec![];
+    for (k, val) in [(8, f.date), (16, f.kind), (24, [0, 1, 3, 2][f.length])] {
+        if val > 0 {
+            filter.extend([k, val as u8])
+        }
+    }
+    if !filter.is_empty() {
+        bytes.extend([18, filter.len() as u8]);
+        bytes.extend(filter)
+    }
+    base64::engine::general_purpose::STANDARD
+        .encode(bytes)
+        .replace('=', "%3D")
+}
+pub fn feed(page: &Page, token: &str) -> Result<Data> {
+    let mut d = Data::default();
+    let (method, body) = match page {
+        Page::Search(q, f) => ("search", json!({"query":q,"params":params(*f)})),
+        Page::Home => ("browse", json!({"browseId":"FEwhat_to_watch"})),
+        Page::Remote(id) => ("browse", json!({"browseId":format!("VL{id}")})),
+        Page::Channel(id, q) => {
+            let id = if token.is_empty() && (id.starts_with('@') || id.contains('/')) {
+                let r = post("navigation/resolve_url", json!({"url":page.url()}), "WEB")?;
+                s(&r["endpoint"]["browseEndpoint"]["browseId"])
+            } else {
+                id.clone()
+            };
+            ensure!(!id.is_empty(), "Channel not found");
+            d.channel_id = id.clone();
+            (
+                "browse",
+                if q.is_empty() {
+                    json!({"browseId":id,"params":"EgZ2aWRlb3PyBgQKAjoA"})
+                } else {
+                    json!({"browseId":id,"params":"EgZzZWFyY2jyBgQKAloA","query":q})
+                },
+            )
+        }
+        _ => bail!("Local page"),
+    };
+    let r = post(
+        method,
+        if token.is_empty() {
+            body
+        } else {
+            json!({"continuation":token})
+        },
+        "WEB",
+    )?;
+    d.title = label(&get(&r["metadata"], "channelMetadataRenderer")["title"]);
+    if d.title.is_empty() {
+        d.title = label(&get(&r["metadata"], "playlistMetadataRenderer")["title"])
+    }
+    if d.title.is_empty() {
+        d.title = label(
+            get(&r["header"], "dynamicTextViewModel")
+                .get("text")
+                .unwrap_or(&V::Null),
+        )
+    }
+    collect(&r, &mut d, &mut HashSet::new());
+    if d.items.is_empty() && token.is_empty() && matches!(page, Page::Home) {
+        let mut fallback = feed(
+            &Page::Search(
+                "popular videos this week".into(),
+                Filters {
+                    kind: 1,
+                    ..Default::default()
+                },
+            ),
+            "",
+        )?;
+        fallback.title = "Popular this week".into();
+        fallback.more.clear();
+        return Ok(fallback);
+    }
+    if d.items.is_empty()
+        && let Some(alert) = find(&r, "alertRenderer")
+    {
+        bail!("{}", label(&alert["text"]))
+    }
+    Ok(d)
+}
+pub fn related(id: &str) -> Result<Data> {
+    let r = post("next", json!({"videoId":id}), "WEB")?;
+    let root = &r["contents"]["twoColumnWatchNextResults"];
+    let mut d = Data::default();
+    collect(&root["secondaryResults"], &mut d, &mut HashSet::new());
+    d.more.clear();
+    for x in arr(&root["results"]["results"]["contents"]) {
+        if x["itemSectionRenderer"]["targetId"] == "comments-section" {
+            d.more = s(&get(x, "continuationCommand")["token"])
+        }
+    }
+    Ok(d)
+}
+pub fn comments(token: &str) -> Result<Data> {
+    let r = post("next", json!({"continuation":token}), "WEB")?;
+    let mut d = Data::default();
+    for m in arr(&r["frameworkUpdates"]["entityBatchUpdate"]["mutations"]) {
+        let c = &m["payload"]["commentEntityPayload"];
+        let text = label(&c["properties"]["content"]);
+        if !text.is_empty() {
+            d.comments.push((label(&c["author"]["displayName"]), text))
+        }
+    }
+    for a in arr(&r["onResponseReceivedEndpoints"]) {
+        for x in arr(get(a, "continuationItems")) {
+            if let Some(y) = x.get("continuationItemRenderer") {
+                d.more = s(&get(y, "continuationCommand")["token"])
+            }
+            if let Some(c) = find(x, "commentRenderer") {
+                d.comments
+                    .push((label(&c["authorText"]), label(&c["contentText"])))
+            }
+        }
+    }
+    Ok(d)
+}
+fn accessible(url: &str) -> bool {
+    url.starts_with("https://")
+        && HTTP
+            .get(url)
+            .header("Range", "bytes=0-1023")
+            .call()
+            .is_ok_and(|r| {
+                matches!(r.status().as_u16(), 200 | 206)
+                    && !r
+                        .headers()
+                        .get("Content-Type")
+                        .is_some_and(|x| x.as_bytes().starts_with(b"text/"))
+            })
+}
+fn streams(r: &V, cap: u32, client: &str) -> Option<Streams> {
+    let height = |v: &V| v["height"].as_u64().unwrap_or_default() as u32;
+    let sd = &r["streamingData"];
+    for (key, dash) in [("formats", false), ("adaptiveFormats", true)] {
+        let a = arr(&sd[key]);
+        let video = a
+            .iter()
+            .filter(|v| v["url"].is_string() && height(v) > 0 && height(v) <= cap)
+            .max_by_key(|v| {
+                (
+                    height(v),
+                    s(&v["mimeType"]).contains("avc1"),
+                    s(&v["mimeType"]).contains("vp9"),
+                    v["bitrate"].as_u64(),
+                )
+            });
+        let Some(video) = video else { continue };
+        let url = s(&video["url"]);
+        let audio = if dash {
+            let sound = a
+                .iter()
+                .filter(|v| {
+                    v["url"].is_string()
+                        && s(&v["mimeType"]).starts_with("audio/")
+                        && v["audioTrack"]["audioIsDefault"] != false
+                        && v["isDrc"] != true
+                        && !s(&v["mimeType"]).contains("iamf")
+                })
+                .max_by_key(|v| (s(&v["mimeType"]).contains("mp4a"), v["bitrate"].as_u64()))?;
+            Some(s(&sound["url"]))
+        } else {
+            None
+        };
+        if accessible(&url) && audio.as_ref().is_none_or(|a| accessible(a)) {
+            return Some(Streams {
+                video: url,
+                audio,
+                quality: format!("{}p · {client}", height(video)),
+            });
+        }
+    }
+    None
+}
+fn fallback(id: &str, cap: u32) -> Result<Streams> {
+    use std::os::windows::process::CommandExt;
+    let exe = std::env::current_exe()?.with_file_name("yt-dlp.exe");
+    let output = std::process::Command::new(exe)
+        .creation_flags(0x08000000)
+        .args([
+            "--ignore-config",
+            "--no-playlist",
+            "--no-cache-dir",
+            "--socket-timeout",
+            "10",
+            "--retries",
+            "1",
+            "--js-runtimes",
+            "node",
+            "--match-filter",
+            "!is_live & !was_live",
+            "-g",
+            "-f",
+            &format!("bv[height<={cap}]+ba/b[height<={cap}]"),
+            &format!("https://www.youtube.com/watch?v={id}"),
+        ])
+        .output()
+        .context("Cannot launch yt-dlp.exe")?;
+    let text = String::from_utf8(output.stdout)?;
+    let mut lines = text.lines().filter(|x| x.starts_with("https://"));
+    let video = lines
+        .next()
+        .context("No playable formats from yt-dlp")?
+        .into();
+    Ok(Streams {
+        video,
+        audio: lines.next().map(String::from),
+        quality: "yt-dlp".into(),
+    })
+}
+pub fn watch(id: &str, cap: u32, client: &str, allow_fallback: bool) -> Result<Data> {
+    let mut d = Data::default();
+    let first = if client == "Auto" {
+        *WORKING.lock().unwrap()
+    } else {
+        client
+    };
+    let mut attempts = vec![first];
+    for c in &CLIENTS[1..] {
+        if *c != first {
+            attempts.push(c)
+        }
+    }
+    for c in attempts {
+        let r = match post("player", json!({"videoId":id}), c) {
+            Ok(v) => v,
+            Err(e) => {
+                d.error = e.to_string();
+                continue;
+            }
+        };
+        let v = &r["videoDetails"];
+        ensure!(
+            !excluded(v)
+                && find(&r["microformat"], "liveBroadcastDetails").is_none()
+                && v["isShort"] != true,
+            "Live videos and Shorts are unsupported"
+        );
+        if v["title"].is_string() {
+            d.duration = s(&v["lengthSeconds"]).parse().unwrap_or_default();
+            d.title = s(&v["title"]);
+            d.description = s(&v["shortDescription"]);
+            d.video = Some(Item {
+                id: id.into(),
+                title: d.title.clone(),
+                channel: s(&v["author"]),
+                owner: s(&v["channelId"]),
+                duration: time(d.duration),
+                thumb: thumb(&v["thumbnail"]["thumbnails"]),
+                ..Default::default()
+            });
+        }
+        if let Some(st) = streams(&r, cap, c) {
+            *WORKING.lock().unwrap() = CLIENTS[1..]
+                .iter()
+                .copied()
+                .find(|x| *x == c)
+                .unwrap_or("IOS");
+            d.streams = Some(st);
+            d.error.clear();
+            return Ok(d);
+        }
+        if d.error.is_empty() {
+            d.error = s(&r["playabilityStatus"]["reason"])
+        }
+    }
+    if allow_fallback && d.video.is_some() {
+        d.streams = Some(fallback(id, cap)?);
+        d.error.clear()
+    } else if d.error.is_empty() {
+        d.error = "No accessible streams. Try the optional resolver in Settings.".into()
+    }
+    Ok(d)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn excludes() {
+        let mut d = Data::default();
+        collect(
+            &json!([{"videoRenderer":{"videoId":"a","title":"A","navigationEndpoint":{"reelWatchEndpoint":{}}}},{"videoRenderer":{"videoId":"b","title":"B","badges":[{"style":"BADGE_STYLE_TYPE_LIVE_NOW"}]}},{"videoRenderer":{"videoId":"c","title":"C"}},{"videoRenderer":{"videoId":"d","title":"D","url":"/shorts/example"}}]),
+            &mut d,
+            &mut HashSet::new(),
+        );
+        assert_eq!(d.items.len(), 1);
+        assert_eq!(d.items[0].id, "c");
+    }
+    #[test]
+    #[ignore]
+    fn live() -> Result<()> {
+        let p = Page::Search("rust programming".into(), Filters::default());
+        let d = feed(&p, "")?;
+        println!("search {} {}", d.items.len(), d.more.len());
+        assert!(!d.items.is_empty());
+        let id = "aqz-KE-bpKQ";
+        let d = watch(id, 720, "Auto", false)?;
+        println!("{} {:?}", d.title, d.streams.as_ref().map(|x| &x.quality));
+        ensure!(d.streams.is_some(), "{}", d.error);
+        let d = related(id)?;
+        println!("related {} {}", d.items.len(), d.more.len());
+        let c = comments(&d.more)?;
+        println!("comments {} {}", c.comments.len(), c.more.len());
+        assert!(!c.comments.is_empty());
+        for p in [
+            Page::Channel("@rustlang".into(), String::new()),
+            Page::Channel("@rustlang".into(), "async".into()),
+            Page::Home,
+            Page::Remote("PLu0W_9lII9agICnT8t4iYVSZ3eykIAOME".into()),
+        ] {
+            let d = feed(&p, "")?;
+            println!("{p:?} {} {} {}", d.title, d.items.len(), d.more.len());
+            assert!(!d.items.is_empty());
+        }
+        Ok(())
+    }
+}
+
+pub fn home(profile: crate::store::Profile) -> Result<Data> {
+    if profile.seeds.is_empty() {
+        return feed(&Page::Home, "");
+    }
+    let mut ranked = std::collections::HashMap::<String, (i32, Item)>::new();
+    std::thread::scope(|scope| {
+        let tasks: Vec<_> = profile
+            .seeds
+            .iter()
+            .map(|id| scope.spawn(move || related(id)))
+            .collect();
+        for (index, task) in tasks.into_iter().enumerate() {
+            let Ok(Ok(d)) = task.join() else { continue };
+            for (rank, i) in d.items.into_iter().enumerate() {
+                if profile.watched.contains_key(&i.id) {
+                    continue;
+                }
+                let affinity = profile
+                    .channels
+                    .get(&i.channel)
+                    .copied()
+                    .unwrap_or_default()
+                    .min(5);
+                let score =
+                    100 - (rank.min(40) as i32) * 2 - 6 * index as i32 + 4 * affinity as i32;
+                ranked.entry(i.id.clone()).or_insert((0, i)).0 += score;
+            }
+        }
+    });
+    if ranked.is_empty() {
+        return feed(&Page::Home, "");
+    }
+    let mut entries: Vec<_> = ranked.into_values().collect();
+    entries.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.id.cmp(&b.1.id)));
+    Ok(Data {
+        title: "Based on your history".into(),
+        items: entries.into_iter().take(36).map(|x| x.1).collect(),
+        ..Default::default()
+    })
+}

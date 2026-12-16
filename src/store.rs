@@ -1,0 +1,255 @@
+use crate::model::*;
+use anyhow::Result;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default)]
+pub struct Settings {
+    pub volume: f32,
+    pub quality: u32,
+    pub reduced: bool,
+    pub fallback: bool,
+    pub client: String,
+    pub sidebar: bool,
+    pub personalized: bool,
+    pub maximized: bool,
+    pub size: [f32; 2],
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            volume: 0.65,
+            quality: 1080,
+            reduced: false,
+            fallback: false,
+            client: "Auto".into(),
+            sidebar: true,
+            personalized: true,
+            maximized: true,
+            size: [1280., 800.],
+        }
+    }
+}
+pub struct Store {
+    db: Connection,
+    path: PathBuf,
+}
+#[derive(Default)]
+pub struct Profile {
+    pub seeds: Vec<String>,
+    pub watched: HashMap<String, bool>,
+    pub channels: HashMap<String, u32>,
+}
+impl Store {
+    pub fn open(dir: &Path) -> Result<Self> {
+        std::fs::create_dir_all(dir)?;
+        let db = Connection::open(dir.join("library.sqlite3"))?;
+        db.execute_batch("PRAGMA foreign_keys=ON;
+ CREATE TABLE IF NOT EXISTS subscriptions(id TEXT PRIMARY KEY,title TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS playlists(id INTEGER PRIMARY KEY,name TEXT UNIQUE COLLATE NOCASE NOT NULL);
+ CREATE TABLE IF NOT EXISTS playlist_items(list INTEGER REFERENCES playlists ON DELETE CASCADE,id TEXT,data TEXT,rank INTEGER,PRIMARY KEY(list,id));
+ CREATE TABLE IF NOT EXISTS history(id TEXT PRIMARY KEY,data TEXT,watched_at INTEGER,position_sec REAL,duration_sec REAL);
+ CREATE TABLE IF NOT EXISTS cache(key TEXT PRIMARY KEY,data TEXT,expires INTEGER);
+ DELETE FROM cache WHERE expires<unixepoch();")?;
+        Ok(Self {
+            db,
+            path: dir.join("settings.json"),
+        })
+    }
+    pub fn settings(&self) -> Settings {
+        std::fs::read(&self.path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+    pub fn save(&self, s: &Settings) -> Result<()> {
+        let tmp = self.path.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(s)?)?;
+        std::fs::rename(tmp, &self.path)?;
+        Ok(())
+    }
+    pub fn subscribed(&self, id: &str) -> bool {
+        self.db
+            .query_row("SELECT 1 FROM subscriptions WHERE id=?", [id], |_| Ok(()))
+            .is_ok()
+    }
+    pub fn toggle(&self, id: &str, title: &str) -> Result<()> {
+        if self.subscribed(id) {
+            self.db
+                .execute("DELETE FROM subscriptions WHERE id=?", [id])?;
+        } else {
+            self.db
+                .execute("INSERT INTO subscriptions VALUES(?,?)", [id, title])?;
+        }
+        Ok(())
+    }
+    pub fn lists(&self) -> Result<Vec<(i64, String)>> {
+        Ok(self
+            .db
+            .prepare("SELECT id,name FROM playlists ORDER BY name")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn create(&self, name: &str) -> Result<i64> {
+        anyhow::ensure!(!name.trim().is_empty(), "Enter a playlist name");
+        self.db
+            .execute("INSERT INTO playlists(name) VALUES(?)", [name.trim()])?;
+        Ok(self.db.last_insert_rowid())
+    }
+    pub fn add(&self, list: i64, item: &Item) -> Result<()> {
+        self.db.execute("INSERT OR IGNORE INTO playlist_items SELECT ?1,?2,?3,COALESCE(MAX(rank),0)+1 FROM playlist_items WHERE list=?1",params![list,item.id,serde_json::to_string(item)?])?;
+        Ok(())
+    }
+    pub fn edit(&self, list: i64, id: &str, dir: i64) -> Result<()> {
+        if dir == 0 {
+            self.db.execute(
+                "DELETE FROM playlist_items WHERE list=? AND id=?",
+                params![list, id],
+            )?;
+        } else {
+            let tx = self.db.unchecked_transaction()?;
+            let rank: i64 = tx.query_row(
+                "SELECT rank FROM playlist_items WHERE list=? AND id=?",
+                params![list, id],
+                |r| r.get(0),
+            )?;
+            let next:Option<i64>=tx.query_row("SELECT rank FROM playlist_items WHERE list=?1 AND (rank-?2)*?3>0 ORDER BY abs(rank-?2) LIMIT 1",params![list,rank,dir],|r|r.get(0)).optional()?;
+            if let Some(n) = next {
+                tx.execute("UPDATE playlist_items SET rank=CASE rank WHEN ?2 THEN ?3 ELSE ?2 END WHERE list=?1 AND rank IN (?2,?3)",params![list,rank,n])?;
+            }
+            tx.commit()?;
+        }
+        Ok(())
+    }
+    pub fn items(&self, p: &Page) -> Result<Vec<Item>> {
+        if *p == Page::Subscriptions {
+            return Ok(self
+                .db
+                .prepare("SELECT id,title FROM subscriptions ORDER BY title COLLATE NOCASE")?
+                .query_map([], |r| {
+                    Ok(Item {
+                        id: r.get(0)?,
+                        title: r.get(1)?,
+                        is_channel: true,
+                        ..Default::default()
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?);
+        }
+        let (sql, n) = match p {
+            Page::List(id, _) => (
+                "SELECT data,0,0 FROM playlist_items WHERE list=? ORDER BY rank",
+                *id,
+            ),
+            Page::History | Page::Home => (
+                "SELECT data,position_sec,duration_sec FROM history WHERE (?1=0 OR (position_sec>0 AND position_sec<duration_sec*0.95)) ORDER BY watched_at DESC,rowid DESC LIMIT CASE ?1 WHEN 1 THEN 4 ELSE -1 END",
+                i64::from(*p == Page::Home),
+            ),
+            _ => return Ok(vec![]),
+        };
+        let mut st = self.db.prepare(sql)?;
+        let mut rows = st.query([n])?;
+        let mut items = vec![];
+        while let Some(r) = rows.next()? {
+            let mut i: Item = serde_json::from_str(&r.get::<_, String>(0)?)?;
+            let pos: f64 = r.get(1)?;
+            let duration: f64 = r.get(2)?;
+            if duration > 0. {
+                i.info = if pos >= duration * 0.95 {
+                    "Watched".into()
+                } else {
+                    format!("{} left", time(duration - pos))
+                }
+            }
+            items.push(i);
+        }
+        Ok(items)
+    }
+    pub fn record(&self, i: &Item, pos: f64, duration: f64) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO history VALUES(?,?,unixepoch(),?,?)",
+            params![i.id, serde_json::to_string(i)?, pos, duration],
+        )?;
+        Ok(())
+    }
+    pub fn position(&self, id: &str) -> f64 {
+        self.db
+            .query_row(
+                "SELECT position_sec FROM history WHERE id=? AND position_sec<duration_sec*0.95",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0.)
+    }
+    pub fn profile(&self) -> Result<Profile> {
+        let mut p = Profile::default();
+        let mut st=self.db.prepare("SELECT data,position_sec,duration_sec FROM history ORDER BY watched_at DESC,rowid DESC LIMIT 500")?;
+        let mut rows = st.query([])?;
+        let mut owners = std::collections::HashSet::new();
+        while let Some(r) = rows.next()? {
+            let item: Item = serde_json::from_str(&r.get::<_, String>(0)?)?;
+            let t: f64 = r.get(1)?;
+            let len: f64 = r.get(2)?;
+            p.watched.insert(item.id.clone(), t >= len * 0.95);
+            if t < 15f64.min(len * 0.2) {
+                continue;
+            }
+            *p.channels.entry(item.channel.clone()).or_default() += 1;
+            if p.seeds.len() < 3 && owners.insert(item.owner) {
+                p.seeds.push(item.id)
+            }
+        }
+        Ok(p)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn library() -> Result<()> {
+        let path = std::env::temp_dir().join(format!(
+            "retube-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        let db = Store::open(&path)?;
+        let a = Item {
+            id: "a".into(),
+            ..Default::default()
+        };
+        let b = Item {
+            id: "b".into(),
+            ..Default::default()
+        };
+        let n = db.create("Favorites")?;
+        let p = Page::List(n, "Favorites".into());
+        db.add(n, &a)?;
+        db.add(n, &b)?;
+        db.add(n, &a)?;
+        db.edit(n, "b", -1)?;
+        assert_eq!(db.items(&p)?[0].id, "b");
+        db.edit(n, "b", 0)?;
+        assert_eq!(db.items(&p)?.len(), 1);
+        db.toggle("test", "Test")?;
+        assert!(db.subscribed("test"));
+        db.toggle("test", "Test")?;
+        db.record(&a, 25., 100.)?;
+        db.record(&b, 99., 100.)?;
+        drop(db);
+        let db = Store::open(&path)?;
+        assert_eq!(db.position("a"), 25.);
+        assert_eq!(db.position("b"), 0.);
+        assert_eq!(db.items(&Page::Home)?.len(), 1);
+        drop(db);
+        std::fs::remove_file(path.join("library.sqlite3"))?;
+        std::fs::remove_dir(path)?;
+        Ok(())
+    }
+}

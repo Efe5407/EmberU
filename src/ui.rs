@@ -1,0 +1,987 @@
+use crate::{Backdrop, api, app::App, model::*, style::*};
+use eframe::egui::*;
+use fastframe_ui::Input;
+use std::time::{Duration, Instant};
+
+fn heading(ui: &mut Ui, t: &str) {
+    ui.label(
+        RichText::new(t)
+            .font(bold(24.))
+            .extra_letter_spacing(-0.45)
+            .color(WHITE),
+    );
+}
+fn brand(ui: &mut Ui) {
+    let (r, _) = ui.allocate_exact_size(vec2(30., 30.), Sense::hover());
+    let p = ui.painter();
+    let c = r.center();
+    p.rect_filled(r, 9, ACCENT);
+    p.add(Shape::convex_polygon(
+        vec![c + vec2(-4., -7.), c + vec2(7., 0.), c + vec2(-4., 7.)],
+        Color32::from_rgb(27, 32, 41),
+        Stroke::NONE,
+    ));
+    ui.label(
+        RichText::new("ReTube")
+            .font(bold(20.))
+            .color(WHITE)
+            .extra_letter_spacing(-0.6),
+    );
+}
+fn row(ui: &mut Ui, name: &str, label: &str, selected: bool) -> bool {
+    let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::click());
+    let p = ui.painter();
+    if selected || res.hovered() || res.is_pointer_button_down_on() {
+        p.rect_filled(
+            r,
+            9,
+            if selected || res.is_pointer_button_down_on() {
+                ACTIVE
+            } else {
+                HOVER
+            },
+        );
+    }
+    if selected {
+        p.rect_filled(
+            Rect::from_center_size(r.left_center() + vec2(2., 0.), vec2(3., 20.)),
+            2,
+            ACCENT,
+        );
+    }
+    icon(
+        p,
+        r.left_center() + vec2(23., 0.),
+        name,
+        if selected { ACCENT } else { MUTED },
+    );
+    p.text(
+        r.left_center() + vec2(46., 0.),
+        Align2::LEFT_CENTER,
+        label,
+        med(15.),
+        if selected { WHITE } else { BODY },
+    );
+    res.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+impl App {
+    fn shortcuts(&mut self) {
+        let ctx = self.ctx.clone();
+        let key = |m, k| ctx.input_mut(|i| i.consume_key(m, k));
+        if key(Modifiers::COMMAND, Key::B) {
+            self.prefs.sidebar = !self.prefs.sidebar
+        }
+        if key(Modifiers::COMMAND, Key::T) {
+            self.open(Page::Home, true)
+        }
+        if key(Modifiers::COMMAND, Key::W) {
+            self.close(self.active)
+        }
+        if key(Modifiers::COMMAND, Key::K) || key(Modifiers::COMMAND, Key::F) {
+            if self.tab().page == Page::Settings {
+                self.open(Page::Search(String::new(), Filters::default()), false)
+            }
+            self.focus = true
+        }
+        if key(Modifiers::ALT, Key::ArrowLeft) {
+            self.travel(true)
+        }
+        if key(Modifiers::ALT, Key::ArrowRight) {
+            self.travel(false)
+        }
+        if self.full && key(Modifiers::NONE, Key::Escape) {
+            self.toggle_full()
+        }
+        if !ctx.egui_wants_keyboard_input() && matches!(self.tab().page, Page::Watch(_)) {
+            if key(Modifiers::NONE, Key::Space) {
+                self.play_pause()
+            }
+            if key(Modifiers::NONE, Key::F) {
+                self.toggle_full()
+            }
+            if key(Modifiers::NONE, Key::ArrowLeft) {
+                self.seek(self.tab().pos - 5.)
+            }
+            if key(Modifiers::NONE, Key::ArrowRight) {
+                self.seek(self.tab().pos + 5.)
+            }
+        }
+        let mut paste = None;
+        let typing = ctx.egui_wants_keyboard_input();
+        ctx.input_mut(|i| {
+            let shift = i.modifiers.shift;
+            i.events.retain(|e| {
+                if let Event::Paste(s) = e
+                    && !shift
+                    && (Page::parse(s).is_some() || s.starts_with("http") && !typing)
+                {
+                    paste = Some(s.clone());
+                    return false;
+                }
+                true
+            })
+        });
+        if let Some(s) = paste {
+            self.paste(&s, true)
+        }
+    }
+    fn paste(&mut self, s: &str, new: bool) {
+        if let Some(p) = Page::parse(s) {
+            self.open(p, new)
+        } else {
+            self.flash = Some(Instant::now());
+            self.notify("Paste a YouTube video, channel or playlist link")
+        }
+    }
+    fn navigation(&mut self, ui: &mut Ui) {
+        let width = self.sidebar.step(
+            &self.ctx,
+            if self.prefs.sidebar { 232. } else { 0. },
+            self.prefs.reduced,
+        );
+        if width < 1. {
+            return;
+        }
+        Panel::left("navigation")
+            .exact_size(width)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::NONE.fill(PANEL))
+            .show(ui, |ui| {
+                ui.set_clip_rect(ui.max_rect());
+                let rect = Rect::from_min_max(
+                    pos2(ui.max_rect().right() - 218., ui.max_rect().top() + 19.),
+                    ui.max_rect().right_bottom() - vec2(14., 16.),
+                );
+                ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_space(9.);
+                        brand(ui);
+                    });
+                    ui.add_space(26.);
+                    let page = self.tab().page.clone();
+                    for (name, p) in [
+                        ("home", Page::Home),
+                        ("search", Page::Search(String::new(), Filters::default())),
+                        ("channels", Page::Subscriptions),
+                        ("save", Page::Playlists),
+                        ("history", Page::History),
+                    ] {
+                        if p == Page::Subscriptions {
+                            ui.add_space(23.);
+                            ui.horizontal(|ui| {
+                                ui.add_space(14.);
+                                cap(ui, "LIBRARY")
+                            });
+                            ui.add_space(7.)
+                        }
+                        let selected = std::mem::discriminant(&page) == std::mem::discriminant(&p)
+                            || p == Page::Playlists && matches!(page, Page::List(..));
+                        if row(ui, name, p.label(), selected) {
+                            if matches!(p, Page::Search(..)) {
+                                self.focus = true
+                            }
+                            self.open(p, false)
+                        }
+                    }
+                    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                        if row(ui, "settings", "Settings", page == Page::Settings) {
+                            self.open(Page::Settings, false)
+                        }
+                    });
+                });
+            });
+    }
+    fn chrome(&mut self, ui: &mut Ui) {
+        Panel::top("tabs")
+            .exact_size(44.)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(
+                Frame::NONE
+                    .fill(TAB_BAR)
+                    .inner_margin(Margin::symmetric(12, 5)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    if tool(ui, "panel", "Toggle sidebar   Ctrl+B", true) {
+                        self.prefs.sidebar = !self.prefs.sidebar
+                    }
+                    let mut close = None;
+                    let mut switch = None;
+                    let width = ((ui.available_width() - 48.) / self.tabs.len() as f32 - 5.)
+                        .clamp(112., 214.);
+                    ScrollArea::horizontal()
+                        .max_width((ui.available_width() - 45.).max(100.))
+                        .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.x = 4.;
+                            let start = ui.cursor().min;
+                            for (i, t) in self.tabs.iter().enumerate() {
+                                let (r, _) =
+                                    ui.allocate_exact_size(vec2(width, 34.), Sense::hover());
+                                let hit = ui.interact(
+                                    r.with_max_x(r.right() - 32.),
+                                    Id::unique(("tab", t.id)),
+                                    Sense::click(),
+                                );
+                                let x = ui.interact(
+                                    r.with_min_x(r.right() - 32.),
+                                    Id::unique(("close", t.id)),
+                                    Sense::click(),
+                                );
+                                let active = i == self.active;
+                                if active || hit.hovered() || x.hovered() {
+                                    ui.painter().rect_filled(
+                                        r,
+                                        8,
+                                        if active { TAB_ACTIVE } else { HOVER },
+                                    );
+                                }
+                                elide(
+                                    ui,
+                                    Rect::from_min_max(
+                                        r.min + vec2(13., 0.),
+                                        r.max - vec2(34., 0.),
+                                    ),
+                                    t.title(),
+                                    med(13.),
+                                    if active { WHITE } else { MUTED },
+                                );
+                                if x.hovered() {
+                                    ui.painter().circle_filled(x.rect.center(), 11., ACTIVE);
+                                }
+                                icon(ui.painter(), x.rect.center(), "close", MUTED);
+                                if hit.clicked() {
+                                    switch = Some(i)
+                                }
+                                if hit.middle_clicked() || x.clicked() || x.middle_clicked() {
+                                    close = Some(i)
+                                }
+                                if active && ui.ctx().input(|i| i.time) < 0.2 {
+                                    hit.scroll_to_me(None)
+                                }
+                            }
+                            let dx = self.indicator.step(
+                                &self.ctx,
+                                self.active as f32 * (width + 4.),
+                                self.prefs.reduced,
+                            );
+                            ui.painter().rect_filled(
+                                Rect::from_min_size(
+                                    start + vec2(dx + 10., 32.),
+                                    vec2(width - 20., 2.),
+                                ),
+                                1,
+                                ACCENT,
+                            );
+                        });
+                    if let Some(n) = close {
+                        self.close(n)
+                    } else if let Some(n) = switch {
+                        self.switch(n)
+                    }
+                    if tool(ui, "plus", "New tab   Ctrl+T", true) {
+                        self.open(Page::Home, true)
+                    }
+                });
+            });
+        Panel::top("tools")
+            .exact_size(56.)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(
+                Frame::NONE
+                    .fill(TOOLBAR)
+                    .inner_margin(Margin::symmetric(16, 9)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    if tool(ui, "left", "Back", !self.tab().past.is_empty()) {
+                        self.travel(true)
+                    }
+                    if tool(ui, "right", "Forward", !self.tab().future.is_empty()) {
+                        self.travel(false)
+                    }
+                    if tool(ui, "reload", "Refresh", true) {
+                        self.load(self.tab().page.clone())
+                    }
+                    let w = (ui.available_width() * 0.38).clamp(120., 440.);
+                    let flash = self.flash.is_some_and(|t| t.elapsed().as_millis() < 450);
+                    if flash {
+                        self.ctx.request_repaint_after(Duration::from_millis(460))
+                    }
+                    let (r, res) = ui.allocate_exact_size(vec2(w, 34.), Sense::click());
+                    ui.painter().rect(
+                        r,
+                        8,
+                        TILE,
+                        Stroke::new(1., if flash { Color32::LIGHT_RED } else { LINE }),
+                        StrokeKind::Inside,
+                    );
+                    elide(
+                        ui,
+                        r.shrink2(vec2(10., 0.)),
+                        if self.url_text.is_empty() {
+                            "Paste YouTube link"
+                        } else {
+                            &self.url_text
+                        },
+                        FontId::monospace(12.),
+                        MUTED,
+                    );
+                    if res.clicked() {
+                        res.request_focus()
+                    }
+                    if res.secondary_clicked()
+                        || res.has_focus()
+                            && ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Copy)))
+                    {
+                        self.ctx.copy_text(self.url_text.clone());
+                        self.notify("Link copied")
+                    }
+                    res.on_hover_text("Right-click to copy the link");
+                    if tool(ui, "paste", "Paste link in this tab", true)
+                        && let Ok(s) = arboard::Clipboard::new().and_then(|mut c| c.get_text())
+                    {
+                        self.paste(&s, false)
+                    }
+                    if self.tab().page != Page::Settings {
+                        ui.add_space(6.);
+                        let id = Id::unique("lookup");
+                        if self.focus {
+                            Input::focus(&self.ctx, id);
+                            self.focus = false
+                        }
+                        let w = ui.available_width().max(100.);
+                        let resp = Input::search(&mut self.current().query)
+                            .id(id)
+                            .placeholder("Search YouTube")
+                            .end_text("Ctrl K")
+                            .width(w)
+                            .show(ui);
+                        if resp.submitted {
+                            let q = self.tab().query.trim().to_string();
+                            if !q.is_empty() {
+                                self.open(
+                                    Page::parse(&q).unwrap_or(Page::Search(q, Filters::default())),
+                                    false,
+                                )
+                            }
+                        }
+                    }
+                });
+            });
+    }
+
+    fn grid(&mut self, ui: &mut Ui, items: &[Item], list: Option<i64>) {
+        let gap = 18.;
+        let cols = (((ui.available_width() + gap) / 278.).floor() as usize).clamp(1, 7);
+        let width = ((ui.available_width() - gap * (cols - 1) as f32) / cols as f32).floor();
+        let h = width * 9. / 16.;
+        let height = h + 109. + if list.is_some() { 42. } else { 0. };
+        let mut open = None;
+        let mut edit = None;
+        for (n, row) in items.chunks(cols).enumerate() {
+            let (area, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+            if !ui.is_rect_visible(area) {
+                continue;
+            }
+            for (j, i) in row.iter().enumerate() {
+                let pos = area.min + vec2((width + gap) * j as f32, 0.);
+                let r = Rect::from_min_size(pos, vec2(width, h + 91.));
+                if !ui.is_rect_visible(r) {
+                    continue;
+                }
+                let res = ui
+                    .interact(r, ui.scope_id().with((n, j, &i.id)), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                let p = ui.painter();
+                if res.hovered() || res.is_pointer_button_down_on() {
+                    p.rect_filled(
+                        r.expand(6.),
+                        12,
+                        if res.is_pointer_button_down_on() {
+                            ACTIVE
+                        } else {
+                            HOVER
+                        },
+                    );
+                }
+                let image = Rect::from_min_size(pos, vec2(width, h));
+                p.rect_filled(image, 8, TILE);
+                let tex = self.thumb(&i.thumb);
+                if i.is_channel {
+                    let avatar = Rect::from_center_size(image.center(), Vec2::splat(h * 0.67));
+                    if let Some(t) = tex {
+                        cover(ui, &t, avatar, (h * 0.34) as u8)
+                    } else {
+                        p.circle_filled(avatar.center(), avatar.width() / 2., ACTIVE);
+                        p.text(
+                            avatar.center(),
+                            Align2::CENTER_CENTER,
+                            i.title.chars().next().unwrap_or('?'),
+                            bold(32.),
+                            ACCENT,
+                        );
+                    }
+                } else if let Some(t) = tex {
+                    cover(ui, &t, image, 8)
+                }
+                if !i.duration.is_empty() {
+                    let g = p.layout_no_wrap(i.duration.clone(), med(12.), WHITE);
+                    let pos = image.right_bottom() - g.size() - vec2(11., 8.);
+                    p.rect_filled(
+                        Rect::from_min_size(pos, g.size()).expand2(vec2(5., 3.)),
+                        4,
+                        Color32::from_black_alpha(205),
+                    );
+                    p.galley(pos, g, WHITE);
+                }
+                let mut job =
+                    text::LayoutJob::simple(i.title.clone(), bold(15.), WHITE, width - 4.);
+                job.wrap.max_rows = 2;
+                job.wrap.break_anywhere = true;
+                let title = ui.fonts_mut(|f| f.layout_job(job));
+                let y = h + 10. + title.size().y + 6.;
+                p.galley(pos + vec2(2., h + 10.), title, WHITE);
+                let by = if i.is_channel { "Channel" } else { &i.channel };
+                for (line, txt) in [by, &i.info].iter().filter(|t| !t.is_empty()).enumerate() {
+                    elide(
+                        ui,
+                        Rect::from_min_size(
+                            pos + vec2(2., y + line as f32 * 18.),
+                            vec2(width - 4., 17.),
+                        ),
+                        txt,
+                        reg(13.),
+                        MUTED,
+                    );
+                }
+                if res.clicked() || res.middle_clicked() {
+                    open = Some((
+                        i.page(),
+                        res.middle_clicked() || ui.input(|a| a.modifiers.ctrl),
+                    ))
+                }
+                if let Some(id) = list {
+                    ui.scope_builder(
+                        UiBuilder::new()
+                            .max_rect(Rect::from_min_size(r.left_bottom(), vec2(width, 36.))),
+                        |ui| {
+                            ui.horizontal(|ui| {
+                                for (label, dir) in [("Earlier", -1), ("Later", 1), ("Remove", 0)] {
+                                    if ui.button(label).clicked() {
+                                        edit = Some((id, i.id.clone(), dir))
+                                    }
+                                }
+                            });
+                        },
+                    );
+                }
+            }
+        }
+        if let Some((id, item, dir)) = edit {
+            self.check(self.db.edit(id, &item, dir));
+            self.refresh_local()
+        }
+        if let Some((p, new)) = open {
+            self.open(p, new)
+        }
+    }
+    fn preferences(&mut self, ui: &mut Ui) {
+        heading(ui, "Settings");
+        ui.add_space(20.);
+        ui.set_max_width(650.);
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            cap(ui, "PLAYBACK");
+            ui.add_space(8.);
+            ui.horizontal(|ui| {
+                ui.label("Maximum quality");
+                for (value, name) in [(720, "720p"), (1080, "1080p"), (4320, "Best")] {
+                    ui.selectable_value(&mut self.prefs.quality, value, name);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Preferred client");
+                for c in api::CLIENTS {
+                    ui.selectable_value(&mut self.prefs.client, c.into(), c);
+                }
+            });
+            ui.checkbox(
+                &mut self.prefs.fallback,
+                "Allow yt-dlp when direct streams fail",
+            );
+            ui.label(txt(
+                "Changes apply when you next open or refresh a video.",
+                13.,
+                MUTED,
+            ));
+        });
+        ui.add_space(12.);
+        card().show(ui,|ui|{
+ ui.set_width(ui.available_width());
+ cap(ui,"APPEARANCE");ui.add_space(8.);
+ ui.checkbox(&mut self.prefs.reduced,"Reduce motion");
+ ui.label(txt(match self.backdrop{Backdrop::Acrylic=>"Windows acrylic",Backdrop::Mica=>"Windows Mica",Backdrop::Solid=>"Solid background · blur unavailable"},13.,MUTED));
+ ui.add_space(12.);rule(ui);ui.add_space(12.);
+ cap(ui,"HISTORY");ui.add_space(8.);
+ ui.checkbox(&mut self.prefs.personalized,"Use my watch history for Home recommendations");
+ ui.label(txt("Your library stays on this PC. ReTube requests related videos from YouTube for up to three recently watched channels.",14.,MUTED));
+ });
+    }
+    fn subscribe(&mut self, ui: &mut Ui) {
+        let id = self.tab().data.channel_id.clone();
+        if id.is_empty() {
+            return;
+        }
+        let name = self
+            .tab()
+            .data
+            .video
+            .as_ref()
+            .map(|v| v.channel.clone())
+            .unwrap_or_else(|| self.tab().title().into());
+        let on = self.tab().subscribed;
+        if ui
+            .button(txt(
+                if on { "Subscribed" } else { "Subscribe" },
+                14.,
+                if on { MINT } else { ACCENT },
+            ))
+            .clicked()
+        {
+            self.check(self.db.toggle(&id, &name));
+            self.refresh_local()
+        }
+    }
+    fn create_list(&mut self, ui: &mut Ui, video: Option<&Item>) {
+        ui.horizontal(|ui| {
+            let enter = Input::new(&mut self.name)
+                .placeholder("New playlist")
+                .width(200.)
+                .show(ui)
+                .submitted;
+            if (ui.button("Create").clicked() || enter)
+                && let Some(n) = self.check(self.db.create(&self.name))
+            {
+                if let Some(v) = video {
+                    self.check(self.db.add(n, v));
+                    self.save_menu = false;
+                    self.notify("Saved to playlist")
+                }
+                self.name.clear();
+                self.refresh_local();
+            }
+        });
+    }
+    fn pagination(&mut self, ui: &mut Ui) {
+        if self.tab().loading_more {
+            ui.spinner();
+        } else if !self.tab().data.more.is_empty()
+            && ui
+                .button(
+                    if self.tab().data.comments.is_empty()
+                        && matches!(self.tab().page, Page::Watch(_))
+                    {
+                        "Show comments"
+                    } else {
+                        "Load more"
+                    },
+                )
+                .clicked()
+        {
+            self.more()
+        }
+    }
+    fn content(&mut self, ui: &mut Ui) {
+        let page = self.tab().page.clone();
+        if page == Page::Settings {
+            self.preferences(ui);
+            return;
+        }
+        if matches!(page, Page::Watch(_)) {
+            self.watch(ui);
+            return;
+        }
+        if page == Page::Home {
+            let recent = self.tab().recent.clone();
+            if !recent.is_empty() {
+                heading(ui, "Continue watching");
+                ui.add_space(14.);
+                self.grid(ui, &recent, None);
+                ui.add_space(12.)
+            }
+            heading(
+                ui,
+                if self.tab().data.title.is_empty() {
+                    "Discover"
+                } else {
+                    &self.tab().data.title
+                },
+            );
+        } else if let Page::Search(ref q, mut f) = page {
+            heading(ui, if q.is_empty() { "Search" } else { q });
+            ui.add_space(10.);
+            let prev = f;
+            ui.horizontal_wrapped(|ui| {
+                for (i, label) in ["All", "Videos", "Channels"].iter().enumerate() {
+                    ui.selectable_value(&mut f.kind, i, *label);
+                }
+                for (name, sel, opts) in [
+                    (
+                        "Date",
+                        &mut f.date,
+                        &[
+                            "Any date",
+                            "Last hour",
+                            "Today",
+                            "This week",
+                            "This month",
+                            "This year",
+                        ][..],
+                    ),
+                    (
+                        "Duration",
+                        &mut f.length,
+                        &["Any duration", "Under 4 min", "4–20 min", "Over 20 min"][..],
+                    ),
+                    (
+                        "Sort",
+                        &mut f.sort,
+                        &["Relevance", "Upload date", "Views", "Rating"][..],
+                    ),
+                ] {
+                    ComboBox::from_id_salt(name)
+                        .selected_text(opts[*sel])
+                        .show_ui(ui, |ui| {
+                            for (i, label) in opts.iter().enumerate() {
+                                ui.selectable_value(sel, i, *label);
+                            }
+                        });
+                }
+            });
+            if f != prev {
+                self.load(Page::Search(q.clone(), f))
+            }
+        } else if let Page::Channel(ref id, _) = page {
+            ui.horizontal_wrapped(|ui| {
+                heading(ui, self.tab().title());
+                self.subscribe(ui);
+            });
+            ui.add_space(10.);
+            if Input::search(&mut self.current().local_query)
+                .placeholder("Search this channel")
+                .width(300.)
+                .show(ui)
+                .submitted
+            {
+                self.open(
+                    Page::Channel(id.clone(), self.tab().local_query.clone()),
+                    false,
+                )
+            }
+        } else {
+            heading(ui, self.tab().title())
+        }
+        ui.add_space(18.);
+        if page == Page::Playlists {
+            self.create_list(ui, None);
+            ui.add_space(14.);
+            for (n, s) in self.tab().lists.clone() {
+                if row(ui, "save", &s, false) {
+                    self.open(Page::List(n, s), false)
+                }
+            }
+            return;
+        }
+        if self.tab().busy {
+            ui.spinner();
+            return;
+        }
+        if self.tab().data.items.is_empty() && self.tab().data.error.is_empty() {
+            let msg = match page {
+                Page::Search(ref q, _) if q.is_empty() => "Search for videos or channels above.",
+                Page::History => "Videos you watch will appear here.",
+                Page::Subscriptions => "Subscribe from a video or channel to add it here.",
+                Page::List(..) => "Use Save on a video to add it here.",
+                _ => "No videos found.",
+            };
+            ui.label(txt(msg, 15., MUTED));
+        }
+        let id = if let Page::List(n, _) = page {
+            Some(n)
+        } else {
+            None
+        };
+        let items = self.tab().data.items.clone();
+        self.grid(ui, &items, id);
+        self.pagination(ui)
+    }
+
+    fn seek(&mut self, t: f64) {
+        if self.tab().data.streams.is_none() {
+            return;
+        }
+        self.current().pos = t.clamp(0., (self.tab().data.duration - 0.25).max(0.));
+        self.frame = None;
+        self.player = None;
+        self.start()
+    }
+    fn play_pause(&mut self) {
+        if self.tab().data.streams.is_none() {
+            return;
+        }
+        if self.tab().pos >= self.tab().data.duration {
+            self.current().pos = 0.
+        }
+        self.current().paused = !self.tab().paused;
+        if self.player.is_none() {
+            self.start()
+        }
+    }
+    fn watch(&mut self, ui: &mut Ui) {
+        let w = ui.available_width();
+        let h = if self.full {
+            (ui.available_height() - 63.).max(120.)
+        } else {
+            (w * 9. / 16.).min((self.ctx.content_rect().height() - 300.).max(200.))
+        };
+        let (r, res) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+        ui.painter()
+            .rect_filled(r, if self.full { 0 } else { 10 }, Color32::BLACK);
+        if let Some(t) = &self.frame {
+            let size = t.resolution_vec2();
+            let rect = Rect::from_center_size(r.center(), size * (w / size.x).min(h / size.y));
+            Image::from_texture(t).paint_at(ui, rect);
+        } else if self.tab().busy || self.player.is_some() {
+            ui.put(
+                Rect::from_center_size(r.center(), Vec2::splat(32.)),
+                Spinner::new(),
+            );
+        } else {
+            ui.painter().text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                if self.tab().data.error.is_empty() {
+                    "Play"
+                } else {
+                    "Playback unavailable"
+                },
+                bold(18.),
+                WHITE,
+            );
+        }
+        if res.clicked() {
+            self.play_pause()
+        }
+        let len = self.tab().data.duration;
+        let mut pos = self.seeking.unwrap_or(self.tab().pos);
+        let (bar, drag) = ui.allocate_exact_size(vec2(w, 18.), Sense::click_and_drag());
+        if (drag.dragged() || drag.clicked() || drag.drag_stopped())
+            && let Some(pt) = drag.interact_pointer_pos()
+        {
+            let velocity = if drag.drag_stopped() && !self.prefs.reduced {
+                ui.input(|i| i.pointer.velocity().x)
+            } else {
+                0.
+            };
+            let distance = if velocity.abs() > 450. {
+                (velocity * 0.499).clamp(-w * 0.05, w * 0.05)
+            } else {
+                0.
+            };
+            pos = ((pt.x + distance - bar.left()) / w).clamp(0., 1.) as f64 * len;
+            self.seeking = Some(pos);
+            if drag.drag_stopped() || drag.clicked() {
+                self.seeking = None;
+                self.seek(pos)
+            }
+        }
+        let end = bar.left() + w * (pos / len.max(1.)).clamp(0., 1.) as f32;
+        ui.painter().line_segment(
+            [bar.left_center(), bar.right_center()],
+            Stroke::new(4., ACTIVE),
+        );
+        ui.painter().line_segment(
+            [bar.left_center(), pos2(end, bar.center().y)],
+            Stroke::new(4., ACCENT),
+        );
+        ui.painter().circle_filled(
+            pos2(end, bar.center().y),
+            if drag.hovered() || drag.dragged() {
+                7.
+            } else {
+                5.
+            },
+            WHITE,
+        );
+        ui.horizontal(|ui| {
+            if ui
+                .button(if self.tab().paused { "Play" } else { "Pause" })
+                .clicked()
+            {
+                self.play_pause()
+            }
+            ui.label(txt(&format!("{} / {}", time(pos), time(len)), 13., BODY));
+            ui.add_space(8.);
+            ui.label(txt("Volume", 13., MUTED));
+            ui.add(Slider::new(&mut self.prefs.volume, 0.0..=1.).show_value(false));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .button(if self.full {
+                        "Exit fullscreen"
+                    } else {
+                        "Fullscreen"
+                    })
+                    .clicked()
+                {
+                    self.toggle_full()
+                }
+                if let Some(s) = &self.tab().data.streams {
+                    ui.label(txt(&s.quality, 12., MUTED));
+                }
+            });
+        });
+        if self.full {
+            return;
+        }
+        ui.add_space(15.);
+        if let Some(video) = self.tab().data.video.clone() {
+            heading(ui, &video.title);
+            ui.horizontal_wrapped(|ui| {
+                if ui.link(&video.channel).clicked() {
+                    self.open(Page::Channel(video.owner.clone(), String::new()), false)
+                }
+                self.subscribe(ui);
+                if ui.button("Save to playlist").clicked() {
+                    self.save_menu = !self.save_menu
+                }
+            });
+            if self.save_menu {
+                card().show(ui, |ui| {
+                    for (n, s) in self.tab().lists.clone() {
+                        if ui.button(&s).clicked() {
+                            self.check(self.db.add(n, &video));
+                            self.notify(format!("Saved to {s}"));
+                            self.save_menu = false;
+                        }
+                    }
+                    self.create_list(ui, Some(&video))
+                });
+            }
+            ui.add_space(10.);
+            ui.collapsing("Description", |ui| {
+                ui.label(&self.tab().data.description);
+            });
+            ui.add_space(12.);
+            rule(ui);
+            ui.add_space(12.);
+            cap(ui, "COMMENTS");
+            for (name, text) in &self.tab().data.comments {
+                ui.add_space(10.);
+                ui.label(txt(name, 14., WHITE));
+                ui.label(text);
+            }
+            if !self.tab().related_error.is_empty() {
+                ui.label(&self.tab().related_error);
+            }
+            self.pagination(ui);
+        }
+        if !self.tab().data.items.is_empty() {
+            ui.add_space(22.);
+            heading(ui, "Up next");
+            ui.add_space(14.);
+            let rows = self.tab().data.items.clone();
+            self.grid(ui, &rows, None);
+        }
+    }
+}
+impl eframe::App for App {
+    fn clear_color(&self, _: &Visuals) -> [f32; 4] {
+        if self.backdrop == Backdrop::Solid {
+            Rgba::from(Color32::from_rgb(28, 32, 38)).to_array()
+        } else {
+            [0.; 4]
+        }
+    }
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        let prev = self.prefs.clone();
+        self.drain();
+        self.shortcuts();
+        if !self.full {
+            self.ctx.input(|i| {
+                let v = i.viewport();
+                if let Some(max) = v.maximized {
+                    self.prefs.maximized = max;
+                    if !max
+                        && let Some(r) = v.inner_rect
+                        && r.width() >= 820.
+                    {
+                        self.prefs.size = [r.width(), r.height()]
+                    }
+                }
+            });
+            self.navigation(ui);
+            self.chrome(ui);
+        }
+        CentralPanel::default()
+            .frame(Frame::NONE.fill(if self.full { Color32::BLACK } else { BASE }))
+            .show(ui, |ui| {
+                if self.full {
+                    self.watch(ui);
+                    return;
+                }
+                let id = self.tab().id;
+                ScrollArea::vertical()
+                    .id_salt(id)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        Frame::NONE
+                            .inner_margin(Margin::symmetric(26, 22))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                if let Some(e) = &self.error {
+                                    ui.colored_label(Color32::LIGHT_RED, e);
+                                }
+                                if !self.tab().data.error.is_empty() {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.colored_label(
+                                            Color32::LIGHT_RED,
+                                            &self.tab().data.error,
+                                        );
+                                        if ui.button("Retry").clicked() {
+                                            self.load(self.tab().page.clone())
+                                        }
+                                    });
+                                }
+                                self.content(ui);
+                            });
+                    });
+            });
+        if let Some((start, text)) = &self.notice
+            && start.elapsed().as_secs_f32() < 2.5
+        {
+            Area::new(Id::unique("toast"))
+                .anchor(Align2::CENTER_BOTTOM, [0., -26.])
+                .order(Order::Foreground)
+                .show(&self.ctx, |ui| {
+                    Frame::NONE
+                        .fill(RAISED)
+                        .inner_margin(14)
+                        .stroke(Stroke::new(1., LINE))
+                        .corner_radius(12)
+                        .show(ui, |ui| {
+                            ui.label(text);
+                        });
+                });
+            self.ctx
+                .request_repaint_after(Duration::from_millis(2500).saturating_sub(start.elapsed()))
+        }
+        if prev != self.prefs {
+            self.check(self.db.save(&self.prefs));
+        }
+    }
+}
