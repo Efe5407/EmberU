@@ -441,14 +441,30 @@ impl App {
             self.current().pos = pos;
             self.current().data.duration = len;
             if let Some(im) = im {
-                if let Some(tex) = &mut self.frame {
-                    tex.set(im, TextureOptions::LINEAR)
+                if let Some(tex) = &mut self.frame
+                    && tex.resolution() == im.resolution()
+                {
+                    tex.set_partial([0, 0], im, TextureOptions::LINEAR)
                 } else {
                     self.frame = Some(self.ctx.load_texture("video", im, TextureOptions::LINEAR))
                 }
             }
             if let Some(e) = err {
                 self.player = None;
+                if self.prefs.fallback
+                    && self
+                        .tab()
+                        .data
+                        .streams
+                        .as_ref()
+                        .is_some_and(|s| s.quality != "yt-dlp")
+                    && ["opening media", "reading stream", "403", "Forbidden"]
+                        .iter()
+                        .any(|reason| e.contains(reason))
+                {
+                    self.resolve_once();
+                    return;
+                }
                 self.current().data.error = e;
                 self.current().paused = true
             } else if done {

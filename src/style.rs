@@ -9,11 +9,11 @@ const fn rgba(value: u32) -> Color32 {
 pub const WHITE: Color32 = rgba(0xf2f4f8ff);
 pub const BODY: Color32 = rgba(0xd5dae3ff);
 pub const MUTED: Color32 = rgba(0xabb2bfff);
-pub const ACCENT: Color32 = rgba(0xe51b46ff);
+pub const ACCENT: Color32 = rgba(0xe61924ff);
 pub const MINT: Color32 = rgba(0x98c379ff);
 pub const BASE: Color32 = rgba(0x1c202694);
 pub const PANEL: Color32 = rgba(0x1c20268a);
-pub const PANEL_FOCUS: Color32 = rgba(0xe51b4688);
+pub const PANEL_FOCUS: Color32 = rgba(0xe6192488);
 pub const TAB_BAR: Color32 = rgba(0x1c202680);
 pub const TAB_ACTIVE: Color32 = rgba(0x282c34c4);
 pub const TOOLBAR: Color32 = rgba(0x282c34b4);
@@ -22,7 +22,7 @@ pub const ACTIVE_LINE: Color32 = rgba(0x2c313c78);
 
 pub const LINE: Color32 = rgba(0xffffff1d);
 pub const HAIRLINE: Color32 = rgba(0xffffff12);
-pub const FOCUS: Color32 = rgba(0xe51b4699);
+pub const FOCUS: Color32 = rgba(0xe6192499);
 pub const RAISED: Color32 = rgba(0x282c34f8);
 pub const INK: Color32 = rgba(0x1c202698);
 pub const TILE: Color32 = rgba(0x2c313c80);
@@ -46,7 +46,7 @@ pub fn setup(ctx: &Context) {
     c.input = LINE;
     c.ring = FOCUS;
     c.caret = ACCENT;
-    c.selection = rgba(0xe51b464d);
+    c.selection = rgba(0xe619244d);
     c.muted = TILE;
     c.muted_foreground = MUTED;
     c.accent = HOVER;
@@ -56,8 +56,8 @@ pub fn setup(ctx: &Context) {
     c.overlay = rgba(0x10131882);
     c.primary = fastframe_ui::Fill {
         background: ACCENT,
-        hover: rgba(0xff365eff),
-        active: rgba(0xbd1137ff),
+        hover: rgba(0xff3539ff),
+        active: rgba(0xbf101aff),
         foreground: rgba(0x161b22ff),
     };
     c.button.primary = c.primary;
@@ -96,7 +96,7 @@ pub fn setup(ctx: &Context) {
         s.visuals.panel_fill = PANEL;
         s.visuals.extreme_bg_color = INK;
         s.visuals.faint_bg_color = ACTIVE_LINE;
-        s.visuals.selection.bg_fill = rgba(0xe51b464d);
+        s.visuals.selection.bg_fill = rgba(0xe619244d);
         s.visuals.selection.stroke = Stroke::new(1., WHITE);
         s.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1., LINE);
         for (state, fill, border) in [

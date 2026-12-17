@@ -33,7 +33,7 @@ Home shows unfinished videos and uses up to three recently watched videos from d
 
 Before you build up a watch history, Home uses the wider gaming mix. With personalization off, Home tries the anonymous YouTube feed, then a weekly search sorted by views. InnerTube is unofficial. Results, formats and availability can change. Age-restricted or sign-in-only videos may fail. Shorts and livestreams are intentionally excluded. If a stream expires, refresh the tab.
 
-The optional yt-dlp resolver is off by default. If a mid-video probe fails, use **Use yt-dlp for this video** to resolve that video once. Enable the fallback in Settings to use it automatically for limited streams. It runs locally to find media URLs. Some videos may require a JavaScript runtime such as Node on PATH. The 1080p default limits resolution, and the format may be lower depending on availability.
+The optional yt-dlp resolver is off by default. If playback fails, use **Use yt-dlp for this video** to resolve that video once. Enable the fallback in Settings to use it automatically when no stream is available or a media request fails. It runs locally to find media URLs. Some videos may require a JavaScript runtime such as Node on PATH. The 1080p default limits resolution, and the format may be lower depending on availability.
 
 ## Building from source
 

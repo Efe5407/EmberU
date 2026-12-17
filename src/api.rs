@@ -21,7 +21,6 @@ pub struct Streams {
     pub video: String,
     pub audio: Option<String>,
     pub quality: String,
-    pub limited: bool,
 }
 #[derive(Default, Debug)]
 pub struct Data {
@@ -402,24 +401,15 @@ fn streams(r: &V, cap: u32, client: &str) -> Option<Streams> {
         } else {
             None
         };
-        let mid = s(&video["contentLength"])
-            .parse::<u64>()
-            .unwrap_or_default()
-            / 2;
-        let (ok, limited) = std::thread::scope(|scope| {
+        let ok = std::thread::scope(|scope| {
             let sound = scope.spawn(|| audio.as_ref().is_none_or(|a| accessible(a, 0)));
-            let seek = scope.spawn(|| mid > 1024 && !accessible(&url, mid));
-            (
-                accessible(&url, 0) && sound.join().unwrap_or(false),
-                seek.join().unwrap_or(false),
-            )
+            accessible(&url, 0) && sound.join().unwrap_or(false)
         });
         if ok {
             return Some(Streams {
                 video: url,
                 audio,
                 quality: format!("{}p · {client}", height(video)),
-                limited,
             });
         }
     }
@@ -450,7 +440,7 @@ pub fn fallback(id: &str, cap: u32) -> Result<Streams> {
             "!is_live & !was_live",
             "-g",
             "-f",
-            &format!("bv[height<={cap}]+ba/b[height<={cap}]"),
+            &format!("bv[height<={cap}][vcodec^=avc1]+ba[acodec^=mp4a]/bv[height<={cap}]+ba/b[height<={cap}]"),
             &format!("https://www.youtube.com/watch?v={id}"),
         ])
         .output()
@@ -465,7 +455,6 @@ pub fn fallback(id: &str, cap: u32) -> Result<Streams> {
         video,
         audio: lines.next().map(String::from),
         quality: "yt-dlp".into(),
-        limited: false,
     })
 }
 pub fn watch(id: &str, cap: u32, client: &str, allow_fallback: bool) -> Result<Data> {
@@ -531,11 +520,7 @@ pub fn watch(id: &str, cap: u32, client: &str, allow_fallback: bool) -> Result<D
                 .copied()
                 .find(|x| *x == c)
                 .unwrap_or("IOS");
-            d.streams = Some(if st.limited && allow_fallback {
-                fallback(id, cap)?
-            } else {
-                st
-            });
+            d.streams = Some(st);
             d.error.clear();
             return Ok(d);
         }

@@ -1,7 +1,7 @@
 # ReTube — Design notes
 
 Inherited from `Jisakai/UnityManual` (`src/style.rs`, `chrome.rs`, `main.rs`) and Zed's One Dark overrides.
-Same family: translucent acrylic window, One Dark surfaces, `#e51b46` accent, Inter UI font, hairline borders.
+Same family: translucent acrylic window, One Dark surfaces, `#e61924` accent, Inter UI font, hairline borders.
 
 ## Palette (sRGB RRGGBBAA, from Zed settings + UnityManual style.rs)
 
@@ -10,7 +10,7 @@ Same family: translucent acrylic window, One Dark surfaces, `#e51b46` accent, In
 | WHITE | `#f2f4f8ff` | headings, active text |
 | BODY | `#d5dae3ff` | body text |
 | MUTED | `#abb2bfff` | secondary text, icons |
-| ACCENT | `#e51b46ff` | focus ring, primary, selected markers |
+| ACCENT | `#e61924ff` | focus ring, primary, selected markers |
 | MINT | `#98c379ff` | success |
 | BASE | `#1c202694` | window base (over acrylic) |
 | PANEL | `#1c20268a` | sidebar / secondary panels |

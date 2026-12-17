@@ -27,6 +27,7 @@ struct State {
 }
 struct Shared {
     state: Mutex<State>,
+    clock_tick: std::sync::Condvar,
     stop: AtomicBool,
     ctx: egui::Context,
 }
@@ -41,7 +42,8 @@ impl Shared {
 pub struct Player(Arc<Shared>);
 impl Drop for Player {
     fn drop(&mut self) {
-        self.0.stop.store(true, Relaxed)
+        self.0.stop.store(true, Relaxed);
+        self.0.clock_tick.notify_all()
     }
 }
 impl Player {
@@ -55,6 +57,7 @@ impl Player {
     ) -> Self {
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
+            clock_tick: std::sync::Condvar::new(),
             ctx: ctx.clone(),
             state: Mutex::new(State {
                 samples: VecDeque::with_capacity(8192),
@@ -218,6 +221,8 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64) -> Result<()> {
                     pair[1] = r * st.volume;
                     st.clock += 1. / rate as f64;
                 }
+                drop(st);
+                shared.clock_tick.notify_one();
             },
             move |e| errors.fail(e.to_string()),
             None,
@@ -335,28 +340,6 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64) -> Result<()> {
                     continue;
                 }
                 scale.run(&frame, &mut rgb)?;
-                let clock = loop {
-                    if sh.stop.load(Relaxed) {
-                        return Ok(());
-                    }
-                    {
-                        let st = sh.state.lock().unwrap();
-                        if st.finished {
-                            return Ok(());
-                        }
-                        if first || (!st.paused && pts <= st.clock + 0.005) {
-                            break st.clock;
-                        }
-                    }
-                    nap()
-                };
-                if !first && pts + 0.08 < clock {
-                    continue;
-                }
-                // Skip conversion while the renderer still owns the previous upload.
-                if !first && sh.state.lock().unwrap().frame.is_some() {
-                    continue;
-                }
                 let mut pixels = Vec::with_capacity((w * h) as usize);
                 for row in rgb.data(0).chunks(rgb.stride(0)).take(h as usize) {
                     pixels.extend(
@@ -365,11 +348,31 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64) -> Result<()> {
                             .map(|p| egui::Color32::from_rgb(p[0], p[1], p[2])),
                     );
                 }
+                // Finish the upload buffer before its deadline. Wake on actual
+                // audio progress instead of polling with the Windows sleep timer.
+                let next = ColorImage::new([w as _, h as _], pixels);
+                let mut st = sh.state.lock().unwrap();
+                while !first
+                    && (st.paused || pts > st.clock + 0.005)
+                    && !st.finished
+                    && !sh.stop.load(Relaxed)
                 {
-                    let mut st = sh.state.lock().unwrap();
-                    st.frame = Some(ColorImage::new([w as _, h as _], pixels));
-                    st.ready = true;
+                    st = sh
+                        .clock_tick
+                        .wait_timeout(st, Duration::from_millis(40))
+                        .unwrap()
+                        .0;
                 }
+                if st.finished || sh.stop.load(Relaxed) {
+                    return Ok(());
+                }
+                if !first && pts + 0.065 < st.clock {
+                    continue;
+                }
+                let stale = st.frame.replace(next);
+                st.ready = true;
+                drop(st);
+                drop(stale);
                 first = false;
                 sh.ctx.request_repaint();
             }

@@ -972,9 +972,12 @@ impl App {
         ui.add_space(15.);
         if !self.full
             && !self.tab().busy
-            && self.tab().data.streams.as_ref().is_some_and(|s| {
-                s.quality != "yt-dlp" && (s.limited || !self.tab().data.error.is_empty())
-            })
+            && self
+                .tab()
+                .data
+                .streams
+                .as_ref()
+                .is_some_and(|s| s.quality != "yt-dlp" && !self.tab().data.error.is_empty())
         {
             ui.horizontal_wrapped(|ui| {
                 ui.label(txt("YouTube may limit playback of this stream.", 14., BODY));
