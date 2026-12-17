@@ -1,7 +1,7 @@
 # ReTube — Design notes
 
 Inherited from `Jisakai/UnityManual` (`src/style.rs`, `chrome.rs`, `main.rs`) and Zed's One Dark overrides.
-Same family: translucent acrylic window, One Dark surfaces, `#61afef` accent, Inter UI font, hairline borders.
+Same family: translucent acrylic window, One Dark surfaces, `#ff4527` accent, Inter UI font, hairline borders.
 
 ## Palette (sRGB RRGGBBAA, from Zed settings + UnityManual style.rs)
 
@@ -10,7 +10,7 @@ Same family: translucent acrylic window, One Dark surfaces, `#61afef` accent, In
 | WHITE | `#f2f4f8ff` | headings, active text |
 | BODY | `#d5dae3ff` | body text |
 | MUTED | `#abb2bfff` | secondary text, icons |
-| ACCENT | `#61afefff` | focus ring, primary, selected markers |
+| ACCENT | `#ff4527ff` | focus ring, primary, selected markers |
 | MINT | `#98c379ff` | success |
 | BASE | `#1c202694` | window base (over acrylic) |
 | PANEL | `#1c20268a` | sidebar / secondary panels |
@@ -20,9 +20,9 @@ Same family: translucent acrylic window, One Dark surfaces, `#61afef` accent, In
 | TILE | `#2c313c80` | cards, inputs |
 | HOVER | `#353b48a0` | hover fill |
 | ACTIVE | `#3e4451b8` | selected fill |
-| RAISED | `#282c34e6` | popovers, dialogs |
-| LINE | `#ffffff18` | 1px borders |
-| HAIRLINE | `#ffffff10` | dividers |
+| RAISED | `#282c34f8` | popovers, dialogs |
+| LINE | `#ffffff37` | 1px borders |
+| HAIRLINE | `#ffffff24` | dividers |
 
 Window: `ViewportBuilder::with_transparent(true)` + `DwmExtendFrameIntoClientArea(-1)` + `window_vibrancy::apply_acrylic(Some((28,32,38,22)))`, fallback mica, fallback solid `#1c2026`. `clear_color` = transparent when acrylic active.
 

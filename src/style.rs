@@ -9,21 +9,21 @@ const fn rgba(value: u32) -> Color32 {
 pub const WHITE: Color32 = rgba(0xf2f4f8ff);
 pub const BODY: Color32 = rgba(0xd5dae3ff);
 pub const MUTED: Color32 = rgba(0xabb2bfff);
-pub const ACCENT: Color32 = rgba(0x61afefff);
+pub const ACCENT: Color32 = rgba(0xff4527ff);
 pub const MINT: Color32 = rgba(0x98c379ff);
 pub const BASE: Color32 = rgba(0x1c202694);
 pub const PANEL: Color32 = rgba(0x1c20268a);
-pub const PANEL_FOCUS: Color32 = rgba(0x61afef88);
+pub const PANEL_FOCUS: Color32 = rgba(0xff452788);
 pub const TAB_BAR: Color32 = rgba(0x1c202680);
 pub const TAB_ACTIVE: Color32 = rgba(0x282c34c4);
 pub const TOOLBAR: Color32 = rgba(0x282c34b4);
 
 pub const ACTIVE_LINE: Color32 = rgba(0x2c313c78);
 
-pub const LINE: Color32 = rgba(0xffffff18);
-pub const HAIRLINE: Color32 = rgba(0xffffff10);
-pub const FOCUS: Color32 = rgba(0x61afef99);
-pub const RAISED: Color32 = rgba(0x282c34e6);
+pub const LINE: Color32 = rgba(0xffffff37);
+pub const HAIRLINE: Color32 = rgba(0xffffff24);
+pub const FOCUS: Color32 = rgba(0xff452799);
+pub const RAISED: Color32 = rgba(0x282c34f8);
 pub const INK: Color32 = rgba(0x1c202698);
 pub const TILE: Color32 = rgba(0x2c313c80);
 pub const HOVER: Color32 = rgba(0x353b48a0);
@@ -46,7 +46,7 @@ pub fn setup(ctx: &Context) {
     c.input = LINE;
     c.ring = FOCUS;
     c.caret = ACCENT;
-    c.selection = ACTIVE;
+    c.selection = rgba(0xff45274d);
     c.muted = TILE;
     c.muted_foreground = MUTED;
     c.accent = HOVER;
@@ -56,8 +56,8 @@ pub fn setup(ctx: &Context) {
     c.overlay = rgba(0x10131882);
     c.primary = fastframe_ui::Fill {
         background: ACCENT,
-        hover: rgba(0x83c5f8ff),
-        active: rgba(0x559ad4ff),
+        hover: rgba(0xff684aff),
+        active: rgba(0xeb3216ff),
         foreground: rgba(0x161b22ff),
     };
     c.button.primary = c.primary;
@@ -96,7 +96,7 @@ pub fn setup(ctx: &Context) {
         s.visuals.panel_fill = PANEL;
         s.visuals.extreme_bg_color = INK;
         s.visuals.faint_bg_color = ACTIVE_LINE;
-        s.visuals.selection.bg_fill = ACTIVE;
+        s.visuals.selection.bg_fill = rgba(0xff45274d);
         s.visuals.selection.stroke = Stroke::new(1., WHITE);
         s.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1., LINE);
         for (state, fill, border) in [
@@ -137,6 +137,23 @@ pub fn cap(ui: &mut Ui, t: &str) {
             .color(MUTED)
             .extra_letter_spacing(1.4),
     );
+}
+// A fine neutral rim catches the light along the upper edge of the glass.
+pub fn rim(p: &Painter, r: Rect, radius: u8, lit: bool) {
+    let c = if lit {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 88)
+    } else {
+        LINE
+    };
+    p.rect_stroke(r, radius, Stroke::new(1., c), StrokeKind::Inside);
+    let inset = f32::from(radius);
+    if r.width() > 2. * inset {
+        p.hline(
+            r.left() + inset..=r.right() - inset,
+            r.top() + 0.5,
+            Stroke::new(1., Color32::from_white_alpha(if lit { 85 } else { 42 })),
+        );
+    }
 }
 pub fn card() -> Frame {
     Frame::NONE

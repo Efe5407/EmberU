@@ -430,7 +430,7 @@ impl App {
                     .load_texture("thumbnail", x, TextureOptions::LINEAR)
             });
             self.textures.push_back((id, url, tex));
-            if self.textures.len() > 60 {
+            if self.textures.len() > 32 {
                 self.textures.pop_front();
             }
         }

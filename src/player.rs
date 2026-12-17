@@ -151,7 +151,11 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64) -> Result<()> {
             len
         }
     }
-    let decoder = codec::context::Context::from_parameters(stream.parameters())?.decoder();
+    let mut context = codec::context::Context::from_parameters(stream.parameters())?;
+    if kind == Type::Video {
+        context.set_threading(codec::threading::Config::count(3));
+    }
+    let decoder = context.decoder();
     if start > 0. {
         input.seek(((start + origin) * 1e6) as i64, ..)?
     }
@@ -276,13 +280,13 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64) -> Result<()> {
             dec.format(),
             w,
             h,
-            format::Pixel::RGBA,
+            format::Pixel::RGB24,
             w,
             h,
             software::scaling::flag::Flags::BILINEAR,
         )?;
         let mut frame = frame::Video::empty();
-        let mut rgba = frame::Video::empty();
+        let mut rgb = frame::Video::empty();
         let mut first = true;
         loop {
             if sh.stop.load(Relaxed) {
@@ -320,12 +324,16 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64) -> Result<()> {
                 if !first && pts + 0.08 < clock {
                     continue;
                 }
-                scale.run(&frame, &mut rgba)?;
+                // Skip conversion while the renderer still owns the previous upload.
+                if !first && sh.state.lock().unwrap().frame.is_some() {
+                    continue;
+                }
+                scale.run(&frame, &mut rgb)?;
                 let mut pixels = Vec::with_capacity((w * h) as usize);
-                for row in rgba.data(0).chunks(rgba.stride(0)).take(h as usize) {
+                for row in rgb.data(0).chunks(rgb.stride(0)).take(h as usize) {
                     pixels.extend(
-                        row[..w as usize * 4]
-                            .chunks_exact(4)
+                        row[..w as usize * 3]
+                            .chunks_exact(3)
                             .map(|p| egui::Color32::from_rgb(p[0], p[1], p[2])),
                     );
                 }

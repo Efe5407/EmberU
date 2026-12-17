@@ -69,7 +69,7 @@ pub fn thumbnail(url: &str) -> Result<eframe::egui::ColorImage> {
         .limit(2 * 1024 * 1024)
         .read_to_vec()?;
     let im = image::load_from_memory(&bytes)?;
-    let im = im.thumbnail(im.width().min(320), 320).to_rgba8();
+    let im = im.thumbnail(im.width().min(320), 240).to_rgba8();
     Ok(eframe::egui::ColorImage::from_rgba_unmultiplied(
         [im.width() as _, im.height() as _],
         &im,
@@ -614,7 +614,44 @@ pub fn home(profile: crate::store::Profile) -> Result<Data> {
     if profile.seeds.is_empty() {
         return feed(&Page::Home, "");
     }
+    // Keep related results and wider interests in separate pools so agreement
+    // between several very similar seeds cannot crowd out discovery.
     let mut ranked = std::collections::HashMap::<String, (i32, Item)>::new();
+    let day = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as usize
+        / 86400;
+    let games = [
+        "game development devlog",
+        "game design breakdown",
+        "game engine programming",
+    ];
+    let tech = [
+        "computer science explained",
+        "retro computing hardware",
+        "engineering science projects",
+        "graphics programming",
+    ];
+    let discover = |query: &str| {
+        feed(
+            &Page::Search(
+                query.into(),
+                Filters {
+                    kind: 1,
+                    ..Default::default()
+                },
+            ),
+            "",
+        )
+        .map(|d| d.items)
+        .unwrap_or_default()
+    };
+    let (games, tech) = std::thread::scope(|scope| {
+        let g = scope.spawn(|| discover(games[day % games.len()]));
+        let t = discover(tech[day % tech.len()]);
+        (g.join().unwrap_or_default(), t)
+    });
     std::thread::scope(|scope| {
         let tasks: Vec<_> = profile
             .seeds
@@ -639,14 +676,78 @@ pub fn home(profile: crate::store::Profile) -> Result<Data> {
             }
         }
     });
-    if ranked.is_empty() {
+    if ranked.is_empty() && games.is_empty() && tech.is_empty() {
         return feed(&Page::Home, "");
     }
     let mut entries: Vec<_> = ranked.into_values().collect();
     entries.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.id.cmp(&b.1.id)));
     Ok(Data {
         title: "Based on your history".into(),
-        items: entries.into_iter().take(36).map(|x| x.1).collect(),
+        items: mix(
+            [entries.into_iter().map(|x| x.1).collect(), games, tech],
+            &profile,
+        ),
         ..Default::default()
     })
+}
+
+fn mix(pools: [Vec<Item>; 3], profile: &crate::store::Profile) -> Vec<Item> {
+    let mut sources = pools.map(Vec::into_iter);
+    let mut seen = HashSet::new();
+    let mut counts = std::collections::HashMap::<String, usize>::new();
+    let mut results = Vec::new();
+    loop {
+        let before = results.len();
+        for source in &mut sources {
+            for item in source.by_ref() {
+                if item.is_channel
+                    || profile.watched.contains_key(&item.id)
+                    || !seen.insert(item.id.clone())
+                {
+                    continue;
+                }
+                if !item.channel.is_empty() {
+                    let count = counts.entry(item.channel.clone()).or_default();
+                    if *count >= 2 {
+                        continue;
+                    }
+                    *count += 1;
+                }
+                results.push(item);
+                if results.len() == 36 {
+                    return results;
+                }
+                break;
+            }
+        }
+        if results.len() == before {
+            return results;
+        }
+    }
+}
+
+#[test]
+fn wider_topics_get_space() {
+    let pool = |channel: &str| {
+        (0..6)
+            .map(|n| Item {
+                id: format!("{channel}{n}"),
+                channel: channel.into(),
+                ..Default::default()
+            })
+            .collect()
+    };
+    let items = mix(
+        [pool("state machines"), pool("game dev"), pool("science")],
+        &Default::default(),
+    );
+    assert_eq!(items.len(), 6);
+    assert_eq!(
+        items
+            .iter()
+            .take(3)
+            .map(|i| i.channel.as_str())
+            .collect::<Vec<_>>(),
+        ["state machines", "game dev", "science"]
+    );
 }

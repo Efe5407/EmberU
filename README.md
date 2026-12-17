@@ -10,7 +10,7 @@ Extract the entire ZIP and open **ReTube/retube.exe**. Keep the FFmpeg DLLs besi
 .\retube.exe --watch 'https://www.youtube.com/watch?v=aqz-KE-bpKQ'
 ```
 
-Search for a video or channel, or use the clipboard button to open a YouTube link in the current tab. Right-click the address to copy it. Click a video or channel with the middle mouse button to open a new tab. Switching tabs stops decoding and preserves the position. Press Play to resume after returning.
+Search for a video or channel, or use the clipboard button to open a YouTube link in the current tab. Right-click the address for clipboard options, a tab to duplicate or close it, or a video or channel to open it in a new tab or copy its link. Right-click the player for playback controls. Click a video or channel with the middle mouse button to open a new tab. Switching tabs stops decoding and preserves the position. Press Play to resume after returning.
 
 | Shortcut | Action |
 | --- | --- |
@@ -28,7 +28,7 @@ Search for a video or channel, or use the clipboard button to open a YouTube lin
 
 Subscriptions, playlist membership, ordering and watch positions live in `%LOCALAPPDATA%\ReTube\library.sqlite3`. Preferences live in `settings.json` alongside it. Subscribing affects this PC only. Comments are read-only.
 
-Home shows unfinished videos and uses up to three recently watched videos from distinct channels to request related suggestions. Local ranking accounts for recurring channels, recency, overlap between suggestions, and previously watched IDs from the last 500 history entries. To disable this, uncheck **Use my watch history for Home recommendations** in Settings and refresh Home. YouTube receives individual video IDs, search terms and network requests. ReTube does not upload the database.
+Home shows unfinished videos and uses up to three recently watched videos from distinct channels to request related suggestions. Home alternates these with daily rotating game development and science or computing searches, with up to two results per channel. Local ranking accounts for recurring channels, recency, overlap between suggestions, and previously watched IDs from the last 500 history entries. To disable this, uncheck **Use my watch history for Home recommendations** in Settings and refresh Home. YouTube receives individual video IDs, search terms and network requests. ReTube does not upload the database.
 
 Without enough watch history, Home tries the anonymous YouTube feed, then a weekly search sorted by views. InnerTube is unofficial. Results, formats and availability can change. Age-restricted or sign-in-only videos may fail. Shorts and livestreams are intentionally excluded. If a stream expires, refresh the tab.
 
@@ -46,6 +46,6 @@ Use `-Live` instead to include network integration tests and muted playback on t
 
 ## Credits
 
-Window setup and theme helpers are adapted from [UnityManual](https://github.com/Jisakai/UnityManual) with changes for ReTube. See LICENSE-UnityManual.txt. The palette follows the owner's One Dark settings. Interaction design references [Apple Design](https://github.com/emilkowalski/skills/tree/main/skills/apple-design).
+Window setup and theme helpers are adapted from [UnityManual](https://github.com/Jisakai/UnityManual) with changes for ReTube. See LICENSE-UnityManual.txt. The One Dark palette has a fiery red accent and neutral glass highlights. Interaction design references [Apple Design](https://github.com/emilkowalski/skills/tree/main/skills/apple-design).
 
 The portable build uses [FFmpeg shared libraries](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-16-13-58) from [FFmpeg source](https://github.com/FFmpeg/FFmpeg/tree/c00b149001) and the separate [yt-dlp executable](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12). See the corresponding upstream projects for build details, source and licenses.
