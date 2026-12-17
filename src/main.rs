@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod api;
 mod app;
+mod icon;
 mod model;
 mod player;
 mod store;
@@ -10,21 +11,7 @@ include!("backdrop.rs");
 
 use eframe::egui::*;
 fn window_icon() -> IconData {
-    let mut rgba = Vec::with_capacity(64 * 64 * 4);
-    for y in 0..64i32 {
-        for x in 0..64i32 {
-            let dx = (x - x.clamp(18, 45)).abs();
-            let dy = (y - y.clamp(18, 45)).abs();
-            let pixel = if dx * dx + dy * dy > 18 * 18 {
-                [0, 0, 0, 0]
-            } else if x >= 24 && (y - 32).abs() * 5 <= (48 - x) * 3 {
-                [28, 32, 38, 255]
-            } else {
-                style::ACCENT.to_array()
-            };
-            rgba.extend(pixel);
-        }
-    }
+    let rgba = icon::pixels(64);
     IconData {
         rgba,
         width: 64,
@@ -58,8 +45,7 @@ fn main() -> anyhow::Result<()> {
         options,
         Box::new(move |cc| {
             let ctx = &cc.egui_ctx;
-            style::setup(ctx);
-            ctx.send_viewport_cmd(ViewportCommand::SetTheme(SystemTheme::Dark));
+            style::setup(ctx, prefs.light);
             let mut app = app::App::new(ctx.clone(), db, prefs, window_backdrop(cc), page);
             if url.is_some_and(|s| model::Page::parse(&s).is_none()) {
                 app.notify("Unsupported YouTube link")

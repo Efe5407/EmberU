@@ -31,6 +31,9 @@ pub struct Tab {
     pub recent: Vec<Item>,
     pub lists: Vec<(i64, String)>,
     pub subscribed: bool,
+    resolving: bool,
+    recovery_attempted: bool,
+    backup: Option<api::Streams>,
 }
 impl Tab {
     pub fn title(&self) -> &str {
@@ -104,6 +107,7 @@ pub struct App {
     pub notice: Option<(Instant, String)>,
     pub focus: bool,
     pub save_menu: bool,
+    pub confirm_clear: bool,
     pub error: Option<String>,
     pub url_text: String,
 }
@@ -144,6 +148,7 @@ impl App {
             notice: None,
             focus: false,
             save_menu: false,
+            confirm_clear: false,
             error: None,
             url_text: String::new(),
         };
@@ -180,7 +185,8 @@ impl App {
     }
     pub fn record(&mut self) {
         let t = self.tab();
-        if let Some(i) = &t.data.video
+        if self.prefs.remember
+            && let Some(i) = &t.data.video
             && t.pos > 0.
         {
             let result = self.db.record(i, t.pos, t.data.duration);
@@ -195,6 +201,7 @@ impl App {
         self.waiting_for_frame = false;
         self.seeking = None;
         self.save_menu = false;
+        self.confirm_clear = false;
         if self.full {
             self.toggle_full()
         }
@@ -332,7 +339,9 @@ impl App {
         self.current().busy = true;
         match p {
             Page::Watch(id) => {
-                self.current().pos = self.db.position(&id);
+                if self.prefs.remember {
+                    self.current().pos = self.db.position(&id);
+                }
                 let prefs = self.prefs.clone();
                 let other = id.clone();
                 self.request(Job::Page, move || {
@@ -365,6 +374,30 @@ impl App {
         }
     }
     pub fn resolve_once(&mut self) {
+        self.player = None;
+        let t = self.current();
+        if !t.data.error.is_empty() {
+            t.paused = false;
+        }
+        t.data.error.clear();
+        if let Some(mut streams) = t.backup.take() {
+            if let Some(cap) = t
+                .resolution
+                .or_else(|| t.data.streams.as_ref().map(|s| s.height))
+            {
+                streams.select(cap);
+            }
+            t.data.streams = Some(streams);
+            self.start();
+            return;
+        }
+        t.busy = true;
+        self.prepare_recovery();
+    }
+    fn prepare_recovery(&mut self) {
+        if self.tab().resolving || self.tab().backup.is_some() {
+            return;
+        }
         let Page::Watch(id) = self.tab().page.clone() else {
             return;
         };
@@ -374,10 +407,7 @@ impl App {
             .resolution
             .or_else(|| self.tab().data.streams.as_ref().map(|s| s.height))
             .unwrap_or(self.prefs.quality);
-        self.player = None;
-        self.current().busy = true;
-        self.current().paused = false;
-        self.current().data.error.clear();
+        self.current().resolving = true;
         self.request(Job::Resolver, move || {
             Ok(Data {
                 streams: Some(api::fallback(&id, cap)?),
@@ -392,6 +422,13 @@ impl App {
                 continue;
             };
             let t = &mut self.tabs[n];
+            if matches!(kind, Job::Resolver) {
+                t.resolving = false;
+                if !t.busy {
+                    t.backup = result.ok().and_then(|d| d.streams);
+                    continue;
+                }
+            }
             if matches!(kind, Job::Page | Job::Resolver) {
                 t.busy = false
             }
@@ -412,13 +449,14 @@ impl App {
             match kind {
                 Job::Resolver => {
                     t.data.streams = d.streams;
-                    if n == self.active && !t.paused {
+                    if n == self.active {
                         self.start()
                     }
                 }
                 Job::Page => {
                     if let Some(video) = &d.video {
                         d.channel_id = video.owner.clone();
+                        d.avatar = std::mem::take(&mut t.data.avatar);
                         d.items = std::mem::take(&mut t.data.items);
                         d.more = std::mem::take(&mut t.data.more);
                         d.comments = std::mem::take(&mut t.data.comments);
@@ -430,6 +468,7 @@ impl App {
                     }
                 }
                 Job::Related => {
+                    t.data.avatar = d.avatar;
                     t.data.items = d.items;
                     t.data.more = d.more
                 }
@@ -475,6 +514,19 @@ impl App {
             if self.textures.len() > 32 {
                 self.textures.pop_front();
             }
+        }
+        if self.prefs.fallback
+            && self.player.as_ref().is_some_and(Player::read_failed)
+            && self
+                .tab()
+                .data
+                .streams
+                .as_ref()
+                .is_some_and(|s| s.quality != "yt-dlp")
+            && !self.tab().recovery_attempted
+        {
+            self.current().recovery_attempted = true;
+            self.prepare_recovery();
         }
         if let Some(player) = &self.player {
             let (pos, len, im, err, done) = player.poll(self.tab().paused, self.prefs.volume);
@@ -557,5 +609,85 @@ impl Drop for App {
     fn drop(&mut self) {
         self.record();
         let _ = self.db.save(&self.prefs);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watch_replies_are_scoped_to_their_tab_and_load() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "retube-replies-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        let mut app = App::new(
+            Context::default(),
+            Store::open(&dir)?,
+            Settings::default(),
+            Backdrop::Solid,
+            Page::History,
+        );
+        let owner = || Data {
+            avatar: "picture".into(),
+            ..Default::default()
+        };
+        let details = || Data {
+            video: Some(Item {
+                id: "test".into(),
+                owner: "creator".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        for owner_first in [true, false] {
+            app.load(Page::History);
+            let id = app.tab().id;
+            app.current().page = Page::Watch("test".into());
+            let mut replies = [(Job::Related, owner()), (Job::Page, details())];
+            if !owner_first {
+                replies.reverse();
+            }
+            for (job, data) in replies {
+                app.tx.send((id, job, Ok(data))).unwrap();
+            }
+            app.drain();
+            assert_eq!(app.tab().data.avatar, "picture");
+            assert_eq!(app.tab().data.channel_id, "creator");
+            // A speculative reply must not interrupt remaining direct frames.
+            let backup = Data {
+                streams: Some(api::Streams {
+                    quality: "yt-dlp".into(),
+                    height: 720,
+                    choices: Default::default(),
+                    video: String::new(),
+                    audio: None,
+                }),
+                ..Default::default()
+            };
+            app.current().resolving = true;
+            app.tx.send((id, Job::Resolver, Ok(backup))).unwrap();
+            app.drain();
+            assert!(app.tab().backup.is_some() && !app.tab().resolving);
+            assert!(app.player.is_none() && app.tab().data.streams.is_none());
+            app.prefs.remember = false;
+            app.current().pos = 25.;
+            app.current().data.duration = 100.;
+            app.load(Page::History);
+            app.tx.send((id, Job::Related, Ok(owner()))).unwrap();
+            app.drain();
+            assert!(app.tab().data.avatar.is_empty() && app.tab().backup.is_none());
+            assert!(app.db.items(&Page::History)?.is_empty());
+        }
+        drop(app);
+        for name in ["library.sqlite3", "settings.json"] {
+            std::fs::remove_file(dir.join(name))?;
+        }
+        std::fs::remove_dir(dir)?;
+        Ok(())
     }
 }

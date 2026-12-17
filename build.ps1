@@ -1,8 +1,16 @@
-param([switch]$Test, [switch]$Live, [switch]$SkipBuild)
+param([switch]$Test, [switch]$Live, [switch]$SkipBuild, [switch]$Public, [ValidatePattern('^[A-Za-z0-9_-]+$')][string]$Package = 'ReTube')
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 $env:Path = "C:\msys64\mingw64\bin;$PSScriptRoot\target\ffmpeg\bin;C:\msys64\ucrt64\bin;$env:Path"
 New-Item -ItemType Directory -Force target, target/ffmpeg, target/release | Out-Null
+
+if ($Public) {
+    if ($SkipBuild) { throw 'Public builds must compile from source' }
+    if ($env:CARGO_ENCODED_RUSTFLAGS -or $env:RUSTFLAGS) { throw 'Run the public build from a shell without custom compiler flags' }
+    # Avoid embedding paths to the developer profile in Rust panic messages.
+    $flags = @("--remap-path-prefix=$HOME=/home", "--remap-path-prefix=$PSScriptRoot=/src")
+    $publicFlags = $flags -join [char]31
+}
 
 function Get-VerifiedFile($Url, $Destination, $Digest) {
     if (!(Test-Path $Destination) -or (Get-FileHash $Destination).Hash -ne $Digest) {
@@ -27,18 +35,43 @@ Get-VerifiedFile 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/
 $dlls = 'avcodec-63','avformat-63','avutil-61','swresample-7','swscale-10'
 foreach ($name in $dlls) { Copy-Item "target/ffmpeg/bin/$name.dll" target/release }
 Copy-Item target/yt-dlp.exe target/release
-if ($Test -or $Live) {
-    if ($Live) { cargo test --locked --release -- --include-ignored } else { cargo test --locked --release }
-    if ($LASTEXITCODE) { throw 'Tests failed' }
+try {
+    if ($Public) { $env:CARGO_ENCODED_RUSTFLAGS = $publicFlags }
+    if ($Test -or $Live) {
+        if ($Live) { cargo test --locked --release -- --include-ignored } else { cargo test --locked --release }
+        if ($LASTEXITCODE) { throw 'Tests failed' }
+    }
+    if (!$SkipBuild) {
+        cargo build --locked --release
+        if ($LASTEXITCODE) { throw 'Build failed' }
+    }
+} finally {
+    if ($Public) { $env:CARGO_ENCODED_RUSTFLAGS = $null }
 }
-if (!$SkipBuild) {
-    cargo build --locked --release
-    if ($LASTEXITCODE) { throw 'Build failed' }
+if ($Public) {
+    $binary = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes("$PSScriptRoot/target/release/retube.exe"))
+    if ($binary.Replace('/', '\').Contains($HOME, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'The executable still contains a local profile path'
+    }
 }
-$dest = 'target/ReTube'
+Get-VerifiedFile 'https://raw.githubusercontent.com/yt-dlp/yt-dlp/2026.12.12/LICENSE' target/yt-dlp-LICENSE.txt '7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c'
+$dest = "target/$Package"
+$archive = "target/$Package-Windows-x64.zip"
 New-Item -ItemType Directory -Force $dest | Out-Null
 foreach ($name in $dlls) { Copy-Item "target/release/$name.dll" $dest }
-Copy-Item target/release/retube.exe, target/yt-dlp.exe, LICENSE-UnityManual.txt, README.md $dest
+Copy-Item target/release/retube.exe, target/yt-dlp.exe, LICENSE, NOTICE, LICENSE-UnityManual.txt, README.md $dest
+New-Item -ItemType Directory -Force "$dest/docs" | Out-Null
+Copy-Item docs/icon.png, docs/RELEASING.md "$dest/docs"
+Copy-Item CONTRIBUTING.md, SECURITY.md $dest
 Copy-Item target/ffmpeg/LICENSE.txt "$dest/LICENSE-FFmpeg.txt"
-Compress-Archive -Path $dest -DestinationPath target/ReTube-Windows-x64.zip -Force
-Write-Output "Portable app: $PSScriptRoot\target\ReTube\retube.exe"
+Copy-Item target/yt-dlp-LICENSE.txt "$dest/LICENSE-yt-dlp-source.txt"
+& "$PSScriptRoot/notices.ps1" -Destination "$PSScriptRoot/$dest/THIRD-PARTY.txt"
+# Only archive files from the manifest, even if the output folder contains local files.
+$files = @('retube.exe','yt-dlp.exe','LICENSE','NOTICE','LICENSE-UnityManual.txt','README.md','docs/icon.png','docs/RELEASING.md','CONTRIBUTING.md','SECURITY.md','LICENSE-FFmpeg.txt','LICENSE-yt-dlp-source.txt','THIRD-PARTY.txt')
+$files += $dlls | ForEach-Object { "$_.dll" }
+$paths = $files | ForEach-Object { "$Package/$_" }
+tar.exe -a -cf $archive -C target @paths
+if ($LASTEXITCODE) { throw 'Packaging failed' }
+$hash = (Get-FileHash $archive).Hash.ToLowerInvariant()
+"$hash  $(Split-Path -Leaf $archive)" | Set-Content -Encoding ascii "$archive.sha256"
+Write-Output "Portable app: $PSScriptRoot/$dest/retube.exe"

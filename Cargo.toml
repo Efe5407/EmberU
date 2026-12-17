@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
 publish = false
+license = "Apache-2.0"
+description = "Native Windows video player with a local YouTube library"
+repository = "https://github.com/Jisakai/ReTube"
 
 [dependencies]
 ffmpeg-next = { version = "9.1", default-features = false, features = ["codec","format","software-scaling","software-resampling"] }

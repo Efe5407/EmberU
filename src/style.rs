@@ -9,7 +9,7 @@ const fn rgba(value: u32) -> Color32 {
 pub const WHITE: Color32 = rgba(0xf2f4f8ff);
 pub const BODY: Color32 = rgba(0xd5dae3ff);
 pub const MUTED: Color32 = rgba(0xabb2bfff);
-pub const ACCENT: Color32 = rgba(0xe61924ff);
+pub const ACCENT: Color32 = rgba(crate::icon::CRIMSON);
 pub const MINT: Color32 = rgba(0x98c379ff);
 pub const BASE: Color32 = rgba(0x1c20267e);
 pub const PANEL: Color32 = rgba(0x1c202675);
@@ -28,8 +28,54 @@ pub const INK: Color32 = rgba(0x1c202698);
 pub const TILE: Color32 = rgba(0x2c313c80);
 pub const HOVER: Color32 = rgba(0x353b48a0);
 pub const ACTIVE: Color32 = rgba(0x3e4451b8);
-pub fn setup(ctx: &Context) {
-    ctx.set_theme(egui::Theme::Dark);
+pub struct Palette {
+    pub white: Color32,
+    pub body: Color32,
+    pub muted: Color32,
+    pub mint: Color32,
+    pub base: Color32,
+    pub panel: Color32,
+    pub panel_focus: Color32,
+    pub tab_bar: Color32,
+    pub tab_active: Color32,
+    pub toolbar: Color32,
+    pub active_line: Color32,
+    pub line: Color32,
+    pub hairline: Color32,
+    pub raised: Color32,
+    pub ink: Color32,
+    pub tile: Color32,
+    pub hover: Color32,
+    pub active: Color32,
+}
+impl Palette {
+    pub fn for_ui(ui: &Ui) -> Self {
+        Self::new(!ui.visuals().dark_mode)
+    }
+    fn new(light: bool) -> Self {
+        Self {
+            white: if light { rgba(0x20242bff) } else { WHITE },
+            body: if light { rgba(0x313741ff) } else { BODY },
+            muted: if light { rgba(0x515864ff) } else { MUTED },
+            mint: if light { rgba(0x226838ff) } else { MINT },
+            base: if light { rgba(0xf5f6f9dd) } else { BASE },
+            panel: if light { rgba(0xedf0f5e5) } else { PANEL },
+            panel_focus: if light { rgba(0xce15235e) } else { PANEL_FOCUS },
+            tab_bar: if light { rgba(0xe5e9f0ea) } else { TAB_BAR },
+            tab_active: if light { rgba(0xfffffff5) } else { TAB_ACTIVE },
+            toolbar: if light { rgba(0xf6f8fbeb) } else { TOOLBAR },
+            active_line: if light { rgba(0x22273312) } else { ACTIVE_LINE },
+            line: if light { rgba(0x1924322b) } else { LINE },
+            hairline: if light { rgba(0x1924321c) } else { HAIRLINE },
+            raised: if light { rgba(0xfcfcfdff) } else { RAISED },
+            ink: if light { rgba(0xffffffc9) } else { INK },
+            tile: if light { rgba(0xffffff9e) } else { TILE },
+            hover: if light { rgba(0xb2bed04a) } else { HOVER },
+            active: if light { rgba(0x9facbf62) } else { ACTIVE },
+        }
+    }
+}
+pub fn setup(ctx: &Context, light: bool) {
     ctx.set_fonts(
         FontSetup::default()
             .primary(Primary::Inter)
@@ -37,22 +83,38 @@ pub fn setup(ctx: &Context) {
             .weights(&[Weight::Regular, Weight::Medium, Weight::SemiBold])
             .definitions(),
     );
+    apply_theme(ctx, light);
+}
+pub fn apply_theme(ctx: &Context, light: bool) {
+    ctx.set_theme(if light {
+        egui::Theme::Light
+    } else {
+        egui::Theme::Dark
+    });
+    ctx.send_viewport_cmd(ViewportCommand::SetTheme(if light {
+        SystemTheme::Light
+    } else {
+        SystemTheme::Dark
+    }));
+    let colors = Palette::new(light);
+    let name = if light { "Porcelain" } else { "One Dark" };
     // Give Fastframe's own controls the same palette as the reader's painted panels.
-    let mut c = fastframe_ui::Theme::fastframe().dark;
-    c.name = "One Dark".into();
-    c.background = BASE;
-    c.foreground = BODY;
-    c.border = LINE;
-    c.input = LINE;
+    let theme = fastframe_ui::Theme::fastframe();
+    let mut c = if light { theme.light } else { theme.dark };
+    c.name = name.into();
+    c.background = colors.base;
+    c.foreground = colors.body;
+    c.border = colors.line;
+    c.input = colors.line;
     c.ring = FOCUS;
     c.caret = ACCENT;
     c.selection = rgba(0xe619244d);
-    c.muted = TILE;
-    c.muted_foreground = MUTED;
-    c.accent = HOVER;
-    c.accent_foreground = WHITE;
-    c.popover = RAISED;
-    c.popover_foreground = WHITE;
+    c.muted = colors.tile;
+    c.muted_foreground = colors.muted;
+    c.accent = colors.hover;
+    c.accent_foreground = colors.white;
+    c.popover = colors.raised;
+    c.popover_foreground = colors.white;
     c.overlay = rgba(0x10131882);
     c.primary = fastframe_ui::Fill {
         background: ACCENT,
@@ -62,53 +124,57 @@ pub fn setup(ctx: &Context) {
     };
     c.button.primary = c.primary;
     c.button.default = fastframe_ui::Fill {
-        background: TILE,
-        hover: HOVER,
-        active: ACTIVE,
-        foreground: BODY,
+        background: colors.tile,
+        hover: colors.hover,
+        active: colors.active,
+        foreground: colors.body,
     };
     c.secondary = c.button.default;
     c.button.secondary = c.secondary;
     c.controls.slider_bar = ACCENT;
-    c.controls.slider_thumb = WHITE;
+    c.controls.slider_thumb = colors.white;
     c.tab.background = Color32::TRANSPARENT;
-    c.tab.active = TAB_ACTIVE;
-    c.tab.bar = TAB_BAR;
-    c.tab.foreground = MUTED;
-    c.tab.active_foreground = WHITE;
-    c.bars.title = BASE;
-    c.bars.title_border = LINE;
-    c.bars.status = BASE;
-    c.bars.status_border = HAIRLINE;
-    c.bars.toolbar = TOOLBAR;
-    c.sidebar.background = PANEL;
-    c.sidebar.foreground = BODY;
-    c.sidebar.accent = ACTIVE;
-    c.sidebar.border = HAIRLINE;
-    c.window_border = LINE;
-    let theme = fastframe_ui::Theme::uniform("One Dark", c);
+    c.tab.active = colors.tab_active;
+    c.tab.bar = colors.tab_bar;
+    c.tab.foreground = colors.muted;
+    c.tab.active_foreground = colors.white;
+    c.bars.title = colors.base;
+    c.bars.title_border = colors.line;
+    c.bars.status = colors.base;
+    c.bars.status_border = colors.hairline;
+    c.bars.toolbar = colors.toolbar;
+    c.sidebar.background = colors.panel;
+    c.sidebar.foreground = colors.body;
+    c.sidebar.accent = colors.active;
+    c.sidebar.border = colors.hairline;
+    c.window_border = colors.line;
+    let theme = fastframe_ui::Theme::uniform(name, c);
     fastframe_ui::set_look(ctx, fastframe_ui::Look::fastframe().with_theme(theme));
     ctx.global_style_mut(|s| {
-        s.visuals.override_text_color = Some(BODY);
+        s.visuals.override_text_color = Some(colors.body);
         s.visuals.hyperlink_color = ACCENT;
-        s.visuals.window_fill = RAISED;
-        s.visuals.window_stroke = Stroke::new(1., LINE);
-        s.visuals.panel_fill = PANEL;
-        s.visuals.extreme_bg_color = INK;
-        s.visuals.faint_bg_color = ACTIVE_LINE;
+        s.visuals.window_fill = colors.raised;
+        s.visuals.window_stroke = Stroke::new(1., colors.line);
+        s.visuals.panel_fill = colors.panel;
+        s.visuals.extreme_bg_color = colors.ink;
+        s.visuals.faint_bg_color = colors.active_line;
         s.visuals.selection.bg_fill = rgba(0xe619244d);
-        s.visuals.selection.stroke = Stroke::new(1., WHITE);
-        s.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1., LINE);
+        s.visuals.selection.stroke = Stroke::new(1., colors.white);
+        s.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1., colors.line);
         for (state, fill, border) in [
-            (&mut s.visuals.widgets.inactive, TILE, LINE),
-            (&mut s.visuals.widgets.hovered, HOVER, PANEL_FOCUS),
-            (&mut s.visuals.widgets.active, ACTIVE, FOCUS),
-            (&mut s.visuals.widgets.open, TAB_ACTIVE, FOCUS),
+            (&mut s.visuals.widgets.inactive, colors.tile, colors.line),
+            (
+                &mut s.visuals.widgets.hovered,
+                colors.hover,
+                colors.panel_focus,
+            ),
+            (&mut s.visuals.widgets.active, colors.active, FOCUS),
+            (&mut s.visuals.widgets.open, colors.tab_active, FOCUS),
         ] {
             state.bg_fill = fill;
             state.weak_bg_fill = fill;
             state.bg_stroke = Stroke::new(1., border);
-            state.fg_stroke.color = WHITE;
+            state.fg_stroke.color = colors.white;
         }
         s.spacing.item_spacing = vec2(8., 5.);
         s.spacing.button_padding = vec2(9., 6.);
@@ -131,19 +197,21 @@ pub fn txt(t: &str, size: f32, color: Color32) -> RichText {
     RichText::new(t).font(med(size)).color(color)
 }
 pub fn cap(ui: &mut Ui, t: &str) {
+    let colors = Palette::for_ui(ui);
     ui.label(
         RichText::new(t)
             .font(bold(11.))
-            .color(MUTED)
+            .color(colors.muted)
             .extra_letter_spacing(1.4),
     );
 }
 // A fine neutral rim catches the light along the upper edge of the glass.
 pub fn rim(p: &Painter, r: Rect, radius: u8, lit: bool) {
+    let colors = Palette::new(p.ctx().theme() == egui::Theme::Light);
     let c = if lit {
         Color32::from_rgba_unmultiplied(255, 255, 255, 48)
     } else {
-        LINE
+        colors.line
     };
     p.rect_stroke(r, radius, Stroke::new(1., c), StrokeKind::Inside);
     let inset = f32::from(radius);
@@ -155,17 +223,19 @@ pub fn rim(p: &Painter, r: Rect, radius: u8, lit: bool) {
         );
     }
 }
-pub fn card() -> Frame {
+pub fn card(ui: &Ui) -> Frame {
+    let colors = Palette::for_ui(ui);
     Frame::NONE
-        .fill(TILE)
+        .fill(colors.tile)
         .corner_radius(12)
-        .stroke(Stroke::new(1., LINE))
+        .stroke(Stroke::new(1., colors.line))
         .inner_margin(16)
 }
 pub fn rule(ui: &mut Ui) {
+    let colors = Palette::for_ui(ui);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.), Sense::hover());
     ui.painter()
-        .hline(r.x_range(), r.center().y, Stroke::new(1., HAIRLINE));
+        .hline(r.x_range(), r.center().y, Stroke::new(1., colors.hairline));
 }
 pub fn icon(p: &Painter, center: Pos2, name: &str, c: Color32) {
     let o = center - vec2(10., 10.);
@@ -310,11 +380,12 @@ pub fn icon(p: &Painter, center: Pos2, name: &str, c: Color32) {
     }
 }
 pub fn tool(ui: &mut Ui, name: &str, tip: &str, on: bool) -> bool {
+    let colors = Palette::for_ui(ui);
     let (r, res) = ui.allocate_exact_size(vec2(32., 32.), Sense::click());
     if on && res.is_pointer_button_down_on() {
-        ui.painter().rect_filled(r, 8, ACTIVE);
+        ui.painter().rect_filled(r, 8, colors.active);
     } else if on && (res.hovered() || res.has_focus()) {
-        ui.painter().rect_filled(r, 8, HOVER);
+        ui.painter().rect_filled(r, 8, colors.hover);
         if res.has_focus() {
             ui.painter()
                 .rect_stroke(r, 8, Stroke::new(1., FOCUS), StrokeKind::Inside);
@@ -329,7 +400,7 @@ pub fn tool(ui: &mut Ui, name: &str, tip: &str, on: bool) -> bool {
         } else if name == "saved" {
             ACCENT
         } else {
-            BODY
+            colors.body
         },
     );
     on && res

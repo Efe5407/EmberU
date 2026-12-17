@@ -13,6 +13,9 @@ pub struct Settings {
     pub volume: f32,
     pub quality: u32,
     pub reduced: bool,
+    pub light: bool,
+    pub solid: bool,
+    pub remember: bool,
     pub fallback: bool,
     pub client: String,
     pub sidebar: bool,
@@ -26,6 +29,9 @@ impl Default for Settings {
             volume: 0.65,
             quality: 1080,
             reduced: false,
+            light: false,
+            solid: false,
+            remember: true,
             fallback: false,
             client: "Auto".into(),
             sidebar: true,
@@ -71,6 +77,10 @@ impl Store {
         let tmp = self.path.with_extension("tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(s)?)?;
         std::fs::rename(tmp, &self.path)?;
+        Ok(())
+    }
+    pub fn clear_history(&self) -> Result<()> {
+        self.db.execute("DELETE FROM history", [])?;
         Ok(())
     }
     pub fn subscribed(&self, id: &str) -> bool {
@@ -248,7 +258,16 @@ mod tests {
         assert_eq!(db.position("a"), 25.);
         assert_eq!(db.position("b"), 0.);
         assert_eq!(db.items(&Page::Home)?.len(), 1);
+        db.clear_history()?;
+        assert_eq!(db.position("a"), 0.);
+        assert_eq!(db.items(&p)?.len(), 1);
+        let mut prefs: Settings = serde_json::from_str(r#"{"volume":0.4}"#)?;
+        assert!(prefs.remember && !prefs.light);
+        prefs.light = true;
+        db.save(&prefs)?;
+        assert!(db.settings().light);
         drop(db);
+        std::fs::remove_file(path.join("settings.json"))?;
         std::fs::remove_file(path.join("library.sqlite3"))?;
         std::fs::remove_dir(path)?;
         Ok(())

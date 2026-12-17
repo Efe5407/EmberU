@@ -5,14 +5,16 @@ use fastframe_ui::Input;
 use std::time::{Duration, Instant};
 
 fn heading(ui: &mut Ui, t: &str) {
+    let colors = Palette::for_ui(ui);
     ui.label(
         RichText::new(t)
             .font(bold(24.))
             .extra_letter_spacing(-0.45)
-            .color(WHITE),
+            .color(colors.white),
     );
 }
 fn brand(ui: &mut Ui) {
+    let colors = Palette::for_ui(ui);
     let (r, _) = ui.allocate_exact_size(vec2(30., 30.), Sense::hover());
     let p = ui.painter();
     let c = r.center();
@@ -25,11 +27,12 @@ fn brand(ui: &mut Ui) {
     ui.label(
         RichText::new("ReTube")
             .font(bold(20.))
-            .color(WHITE)
+            .color(colors.white)
             .extra_letter_spacing(-0.6),
     );
 }
 fn row(ui: &mut Ui, name: &str, label: &str, selected: bool) -> bool {
+    let colors = Palette::for_ui(ui);
     let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::click());
     let p = ui.painter();
     if selected || res.hovered() || res.is_pointer_button_down_on() {
@@ -37,9 +40,9 @@ fn row(ui: &mut Ui, name: &str, label: &str, selected: bool) -> bool {
             r,
             9,
             if selected || res.is_pointer_button_down_on() {
-                ACTIVE
+                colors.active
             } else {
-                HOVER
+                colors.hover
             },
         );
     }
@@ -57,14 +60,14 @@ fn row(ui: &mut Ui, name: &str, label: &str, selected: bool) -> bool {
         p,
         r.left_center() + vec2(23., 0.),
         name,
-        if selected { ACCENT } else { MUTED },
+        if selected { ACCENT } else { colors.muted },
     );
     p.text(
         r.left_center() + vec2(46., 0.),
         Align2::LEFT_CENTER,
         label,
         med(15.),
-        if selected { WHITE } else { BODY },
+        if selected { colors.white } else { colors.body },
     );
     res.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
@@ -141,6 +144,7 @@ impl App {
         }
     }
     fn navigation(&mut self, ui: &mut Ui) {
+        let colors = Palette::for_ui(ui);
         let width = self.sidebar.step(
             &self.ctx,
             if self.prefs.sidebar { 232. } else { 0. },
@@ -153,13 +157,13 @@ impl App {
             .exact_size(width)
             .resizable(false)
             .show_separator_line(false)
-            .frame(Frame::NONE.fill(PANEL))
+            .frame(Frame::NONE.fill(colors.panel))
             .show(ui, |ui| {
                 ui.set_clip_rect(ui.max_rect());
                 ui.painter().vline(
                     ui.max_rect().right() - 0.5,
                     ui.max_rect().y_range(),
-                    Stroke::new(1., LINE),
+                    Stroke::new(1., colors.line),
                 );
                 let rect = Rect::from_min_max(
                     pos2(ui.max_rect().right() - 218., ui.max_rect().top() + 19.),
@@ -205,13 +209,14 @@ impl App {
             });
     }
     fn chrome(&mut self, ui: &mut Ui) {
+        let colors = Palette::for_ui(ui);
         Panel::top("tabs")
             .exact_size(44.)
             .resizable(false)
             .show_separator_line(false)
             .frame(
                 Frame::NONE
-                    .fill(TAB_BAR)
+                    .fill(colors.tab_bar)
                     .inner_margin(Margin::symmetric(12, 5)),
             )
             .show(ui, |ui| {
@@ -254,7 +259,11 @@ impl App {
                                     ui.painter().rect_filled(
                                         r,
                                         8,
-                                        if active { TAB_ACTIVE } else { HOVER },
+                                        if active {
+                                            colors.tab_active
+                                        } else {
+                                            colors.hover
+                                        },
                                     );
                                 }
                                 if active {
@@ -268,12 +277,13 @@ impl App {
                                     ),
                                     t.title(),
                                     med(13.),
-                                    if active { WHITE } else { MUTED },
+                                    if active { colors.white } else { colors.muted },
                                 );
                                 if x.hovered() {
-                                    ui.painter().circle_filled(x.rect.center(), 11., ACTIVE);
+                                    ui.painter()
+                                        .circle_filled(x.rect.center(), 11., colors.active);
                                 }
-                                icon(ui.painter(), x.rect.center(), "close", MUTED);
+                                icon(ui.painter(), x.rect.center(), "close", colors.muted);
                                 hit.context_menu(|ui| {
                                     ui.set_min_width(164.);
                                     if ui.button("Duplicate tab").clicked() {
@@ -333,7 +343,7 @@ impl App {
             .show_separator_line(false)
             .frame(
                 Frame::NONE
-                    .fill(TOOLBAR)
+                    .fill(colors.toolbar)
                     .inner_margin(Margin::symmetric(16, 9)),
             )
             .show(ui, |ui| {
@@ -356,8 +366,15 @@ impl App {
                     ui.painter().rect(
                         r,
                         8,
-                        TILE,
-                        Stroke::new(1., if flash { Color32::LIGHT_RED } else { LINE }),
+                        colors.tile,
+                        Stroke::new(
+                            1.,
+                            if flash {
+                                Color32::LIGHT_RED
+                            } else {
+                                colors.line
+                            },
+                        ),
                         StrokeKind::Inside,
                     );
                     elide(
@@ -369,7 +386,7 @@ impl App {
                             &self.url_text
                         },
                         FontId::monospace(12.),
-                        MUTED,
+                        colors.muted,
                     );
                     if res.clicked() {
                         res.request_focus()
@@ -439,6 +456,7 @@ impl App {
 
     // True when an edit replaced the tab's items with a fresh database query.
     fn grid(&mut self, ui: &mut Ui, items: &[Item], list: Option<i64>) -> bool {
+        let colors = Palette::for_ui(ui);
         let gap = 18.;
         let cols = (((ui.available_width() + gap) / 278.).floor() as usize).clamp(1, 7);
         let width = ((ui.available_width() - gap * (cols - 1) as f32) / cols as f32).floor();
@@ -467,21 +485,21 @@ impl App {
                         r.expand(6.),
                         12,
                         if res.is_pointer_button_down_on() {
-                            ACTIVE
+                            colors.active
                         } else {
-                            HOVER
+                            colors.hover
                         },
                     );
                 }
                 let image = Rect::from_min_size(pos, vec2(width, h));
-                p.rect_filled(image, 8, TILE);
+                p.rect_filled(image, 8, colors.tile);
                 let tex = self.thumb(&i.thumb);
                 if i.is_channel {
                     let avatar = Rect::from_center_size(image.center(), Vec2::splat(h * 0.67));
                     if let Some(t) = tex {
                         cover(ui, &t, avatar, (h * 0.34) as u8)
                     } else {
-                        p.circle_filled(avatar.center(), avatar.width() / 2., ACTIVE);
+                        p.circle_filled(avatar.center(), avatar.width() / 2., colors.active);
                         p.text(
                             avatar.center(),
                             Align2::CENTER_CENTER,
@@ -517,12 +535,12 @@ impl App {
                     p.galley(pos, g, WHITE);
                 }
                 let mut job =
-                    text::LayoutJob::simple(i.title.clone(), bold(15.), WHITE, width - 4.);
+                    text::LayoutJob::simple(i.title.clone(), bold(15.), colors.white, width - 4.);
                 job.wrap.max_rows = 2;
                 job.wrap.break_anywhere = true;
                 let title = ui.fonts_mut(|f| f.layout_job(job));
                 let y = h + 10. + title.size().y + 6.;
-                p.galley(pos + vec2(2., h + 10.), title, WHITE);
+                p.galley(pos + vec2(2., h + 10.), title, colors.white);
                 let by = if i.is_channel { "Channel" } else { &i.channel };
                 for (line, txt) in [by, &i.info].iter().filter(|t| !t.is_empty()).enumerate() {
                     elide(
@@ -533,7 +551,7 @@ impl App {
                         ),
                         txt,
                         reg(13.),
-                        MUTED,
+                        colors.muted,
                     );
                 }
                 res.context_menu(|ui| {
@@ -608,48 +626,157 @@ impl App {
         false
     }
     fn preferences(&mut self, ui: &mut Ui) {
+        let colors = Palette::for_ui(ui);
+        ui.set_max_width(680.);
         heading(ui, "Settings");
-        ui.add_space(20.);
-        ui.set_max_width(650.);
-        card().show(ui, |ui| {
+        ui.add_space(14.);
+        card(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            cap(ui, "APPEARANCE");
+            ui.add_space(6.);
+            ui.horizontal(|ui| {
+                ui.label("Theme");
+                ui.selectable_value(&mut self.prefs.light, false, "Dark");
+                ui.selectable_value(&mut self.prefs.light, true, "Light");
+            });
+            ui.checkbox(&mut self.prefs.solid, "Use a solid background");
+            ui.checkbox(&mut self.prefs.reduced, "Reduce motion");
+            if !self.prefs.solid {
+                ui.label(txt(
+                    match self.backdrop {
+                        Backdrop::Acrylic => "Windows acrylic",
+                        Backdrop::Mica => "Windows Mica",
+                        Backdrop::Solid => "Blur is unavailable on this display.",
+                    },
+                    13.,
+                    colors.muted,
+                ));
+            }
+        });
+        ui.add_space(12.);
+        card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             cap(ui, "PLAYBACK");
-            ui.add_space(8.);
-            ui.horizontal(|ui| {
-                ui.label("Maximum quality");
-                for (value, name) in [(720, "720p"), (1080, "1080p"), (4320, "Best")] {
+            ui.add_space(6.);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Auto quality limit");
+                for (value, name) in [
+                    (360, "360p"),
+                    (480, "480p"),
+                    (720, "720p"),
+                    (1080, "1080p"),
+                    (1440, "1440p"),
+                    (4320, "Best"),
+                ] {
                     ui.selectable_value(&mut self.prefs.quality, value, name);
                 }
             });
-            ui.horizontal(|ui| {
-                ui.label("Preferred client");
-                for c in api::CLIENTS {
-                    ui.selectable_value(&mut self.prefs.client, c.into(), c);
-                }
-            });
+            ui.label(txt(
+                "Applies to new videos. Change quality in the player at any time.",
+                13.,
+                colors.muted,
+            ));
+            ui.add_space(6.);
             ui.checkbox(
                 &mut self.prefs.fallback,
-                "Allow yt-dlp when direct streams fail",
+                "Recover failed streams automatically",
             );
             ui.label(txt(
-                "Changes apply when you next open or refresh a video.",
+                "If YouTube rejects a stream, ReTube can run yt-dlp locally to find another one.",
                 13.,
-                MUTED,
+                colors.muted,
             ));
+            ui.collapsing("Advanced playback", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Preferred client");
+                    for c in api::CLIENTS {
+                        ui.selectable_value(&mut self.prefs.client, c.into(), c);
+                    }
+                });
+            });
         });
         ui.add_space(12.);
-        card().show(ui,|ui|{
- ui.set_width(ui.available_width());
- cap(ui,"APPEARANCE");ui.add_space(8.);
- ui.checkbox(&mut self.prefs.reduced,"Reduce motion");
- ui.label(txt(match self.backdrop{Backdrop::Acrylic=>"Windows acrylic",Backdrop::Mica=>"Windows Mica",Backdrop::Solid=>"Solid background · blur unavailable"},13.,MUTED));
- ui.add_space(12.);rule(ui);ui.add_space(12.);
- cap(ui,"HISTORY");ui.add_space(8.);
- ui.checkbox(&mut self.prefs.personalized,"Use my watch history for Home recommendations");
- ui.label(txt("Your library stays on this PC. ReTube requests related videos from YouTube for up to three recently watched channels.",14.,MUTED));
- });
+        card(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            cap(ui, "HISTORY & PRIVACY");
+            ui.add_space(6.);
+            ui.checkbox(
+                &mut self.prefs.remember,
+                "Save watch history and resume positions",
+            );
+            ui.checkbox(
+                &mut self.prefs.personalized,
+                "Use my watch history for Home recommendations",
+            );
+            let privacy = concat!(
+                "History stays on this PC. Personalized Home sends up to three ",
+                "recent video IDs to YouTube for related videos."
+            );
+            ui.label(txt(privacy, 13., colors.muted));
+            ui.add_space(6.);
+            if self.confirm_clear {
+                ui.label(
+                    "Clear all history and resume positions? Playlists and subscriptions stay.",
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        self.confirm_clear = false;
+                    }
+                    if ui.button(txt("Clear history", 14., ACCENT)).clicked()
+                        && self.check(self.db.clear_history()).is_some()
+                    {
+                        for tab in &mut self.tabs {
+                            tab.recent.clear();
+                            if tab.page == Page::History {
+                                tab.data.items.clear();
+                            }
+                        }
+                        self.confirm_clear = false;
+                        self.notify("Watch history cleared");
+                    }
+                });
+            } else if ui.button("Clear watch history…").clicked() {
+                self.confirm_clear = true;
+            }
+        });
+        ui.add_space(14.);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(txt(
+                concat!("ReTube  ", env!("CARGO_PKG_VERSION")),
+                14.,
+                colors.muted,
+            ));
+            ui.hyperlink_to(
+                "Help & shortcuts",
+                "https://github.com/Jisakai/ReTube#readme",
+            );
+            ui.hyperlink_to(
+                "Report an issue",
+                "https://github.com/Jisakai/ReTube/issues/new/choose",
+            );
+        });
+    }
+    fn channel_avatar(&mut self, ui: &mut Ui, name: &str) -> Response {
+        let url = self.tab().data.avatar.clone();
+        let (r, res) = ui.allocate_exact_size(Vec2::splat(36.), Sense::click());
+        if let Some(texture) = self.thumb(&url) {
+            cover(ui, &texture, r, 18);
+        } else {
+            let colors = Palette::for_ui(ui);
+            ui.painter().circle_filled(r.center(), 18., colors.active);
+            let initial = name.trim_start_matches('@').chars().next().unwrap_or('?');
+            ui.painter().text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                initial,
+                bold(16.),
+                colors.white,
+            );
+        }
+        res
     }
     fn subscribe(&mut self, ui: &mut Ui) {
+        let colors = Palette::for_ui(ui);
         let id = self.tab().data.channel_id.clone();
         if id.is_empty() {
             return;
@@ -666,7 +793,7 @@ impl App {
             .button(txt(
                 if on { "Subscribed" } else { "Subscribe" },
                 14.,
-                if on { MINT } else { ACCENT },
+                if on { colors.mint } else { ACCENT },
             ))
             .clicked()
         {
@@ -714,6 +841,7 @@ impl App {
         }
     }
     fn content(&mut self, ui: &mut Ui) {
+        let colors = Palette::for_ui(ui);
         let page = self.tab().page.clone();
         if page == Page::Settings {
             self.preferences(ui);
@@ -784,10 +912,29 @@ impl App {
                 self.load(Page::Search(q.clone(), f))
             }
         } else if let Page::Channel(ref id, _) = page {
-            ui.horizontal_wrapped(|ui| {
-                heading(ui, self.tab().title());
-                self.subscribe(ui);
-            });
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), 36.),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    let name = self.tab().title().to_string();
+                    self.channel_avatar(ui, &name);
+                    ui.add_sized(
+                        [
+                            (ui.available_width() - 125.).max(50.).min(
+                                ui.painter()
+                                    .layout_no_wrap(name.clone(), bold(24.), colors.white)
+                                    .size()
+                                    .x
+                                    + 2.,
+                            ),
+                            36.,
+                        ],
+                        Label::new(RichText::new(name).font(bold(24.)).color(colors.white))
+                            .truncate(),
+                    );
+                    self.subscribe(ui);
+                },
+            );
             ui.add_space(10.);
             if Input::search(&mut self.current().local_query)
                 .placeholder("Search this channel")
@@ -826,7 +973,7 @@ impl App {
                 Page::List(..) => "Use Save on a video to add it here.",
                 _ => "No videos found.",
             };
-            ui.label(txt(msg, 15., MUTED));
+            ui.label(txt(msg, 15., colors.muted));
         }
         let id = if let Page::List(n, _) = page {
             Some(n)
@@ -857,6 +1004,9 @@ impl App {
             return;
         }
         self.current().pos = t.clamp(0., (self.tab().data.duration - 0.25).max(0.));
+        if self.tab().busy {
+            return;
+        }
         self.player = None;
         self.start()
     }
@@ -868,7 +1018,7 @@ impl App {
             self.current().pos = 0.
         }
         self.current().paused = !self.tab().paused;
-        if self.player.is_none() {
+        if self.player.is_none() && !self.tab().busy {
             self.start()
         }
     }
@@ -903,6 +1053,7 @@ impl App {
         }
     }
     fn video(&mut self, ui: &mut Ui) {
+        let colors = Palette::for_ui(ui);
         let w = ui.available_width();
         let h = if self.full {
             ui.available_height().max(120.)
@@ -986,7 +1137,11 @@ impl App {
                 .is_some_and(|s| s.quality != "yt-dlp" && !self.tab().data.error.is_empty())
         {
             ui.horizontal_wrapped(|ui| {
-                ui.label(txt("YouTube may limit playback of this stream.", 14., BODY));
+                ui.label(txt(
+                    "YouTube may limit playback of this stream.",
+                    14.,
+                    colors.body,
+                ));
                 if ui.button("Use yt-dlp for this video").clicked() {
                     self.resolve_once()
                 }
@@ -995,17 +1150,64 @@ impl App {
         }
         if let Some(video) = self.tab().data.video.clone() {
             heading(ui, &video.title);
-            ui.horizontal_wrapped(|ui| {
-                if ui.link(&video.channel).clicked() {
-                    self.open(Page::Channel(video.owner.clone(), String::new()), false)
-                }
-                self.subscribe(ui);
-                if ui.button("Save to playlist").clicked() {
-                    self.save_menu = !self.save_menu
-                }
-            });
+            ui.add_space(8.);
+            let mut open_channel = None;
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), 36.),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    let avatar = self.channel_avatar(ui, &video.channel);
+                    let max_name = (ui.available_width() - 244.).max(60.);
+                    let name = ui.add_sized(
+                        [
+                            max_name.min(
+                                ui.painter()
+                                    .layout_no_wrap(video.channel.clone(), bold(16.), colors.white)
+                                    .size()
+                                    .x
+                                    + 2.,
+                            ),
+                            36.,
+                        ],
+                        Label::new(
+                            RichText::new(&video.channel)
+                                .font(bold(16.))
+                                .color(colors.white),
+                        )
+                        .truncate()
+                        .sense(Sense::click()),
+                    );
+                    let owner = avatar
+                        .union(name)
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text(&video.channel);
+                    if owner.clicked() || owner.middle_clicked() {
+                        open_channel = Some(owner.middle_clicked());
+                    }
+                    owner.context_menu(|ui| {
+                        if ui.button("Open channel in new tab").clicked() {
+                            open_channel = Some(true);
+                            ui.close();
+                        }
+                        if ui.button("Copy channel link").clicked() {
+                            ui.ctx()
+                                .copy_text(Page::Channel(video.owner.clone(), String::new()).url());
+                            ui.close();
+                        }
+                    });
+                    ui.add_space(4.);
+                    self.subscribe(ui);
+                    if ui.button("Save to playlist").clicked() {
+                        self.save_menu = !self.save_menu;
+                    }
+                },
+            );
+            if let Some(new) = open_channel {
+                self.open(Page::Channel(video.owner.clone(), String::new()), new);
+                return;
+            }
             if self.save_menu {
-                card().show(ui, |ui| {
+                card(ui).show(ui, |ui| {
                     for (n, s) in self.tab().lists.clone() {
                         if ui.button(&s).clicked() && self.check(self.db.add(n, &video)).is_some() {
                             self.notify(format!("Saved to {s}"));
@@ -1025,7 +1227,7 @@ impl App {
             cap(ui, "COMMENTS");
             for (name, text) in &self.tab().data.comments {
                 ui.add_space(10.);
-                ui.label(txt(name, 14., WHITE));
+                ui.label(txt(name, 14., colors.white));
                 ui.label(text);
             }
             if !self.tab().related_error.is_empty() {
@@ -1037,7 +1239,10 @@ impl App {
 }
 impl eframe::App for App {
     fn clear_color(&self, _: &Visuals) -> [f32; 4] {
-        if self.backdrop == Backdrop::Solid {
+        if self.prefs.solid || self.backdrop == Backdrop::Solid {
+            if self.prefs.light {
+                return Rgba::from(Color32::from_rgb(239, 242, 247)).to_array();
+            }
             Rgba::from(Color32::from_rgb(28, 32, 38)).to_array()
         } else {
             [0.; 4]
@@ -1049,6 +1254,7 @@ impl eframe::App for App {
 }
 impl App {
     fn draw(&mut self, ui: &mut Ui) {
+        let colors = Palette::for_ui(ui);
         let prev = self.prefs.clone();
         self.drain();
         self.shortcuts();
@@ -1069,7 +1275,11 @@ impl App {
             self.chrome(ui);
         }
         CentralPanel::default()
-            .frame(Frame::NONE.fill(if self.full { Color32::BLACK } else { BASE }))
+            .frame(Frame::NONE.fill(if self.full {
+                Color32::BLACK
+            } else {
+                colors.base
+            }))
             .show(ui, |ui| {
                 if self.full {
                     self.watch(ui);
@@ -1110,9 +1320,9 @@ impl App {
                 .order(Order::Foreground)
                 .show(&self.ctx, |ui| {
                     Frame::NONE
-                        .fill(RAISED)
+                        .fill(colors.raised)
                         .inner_margin(14)
-                        .stroke(Stroke::new(1., LINE))
+                        .stroke(Stroke::new(1., colors.line))
                         .corner_radius(12)
                         .show(ui, |ui| {
                             ui.label(text);
@@ -1120,6 +1330,9 @@ impl App {
                 });
             self.ctx
                 .request_repaint_after(Duration::from_millis(2500).saturating_sub(start.elapsed()))
+        }
+        if prev.light != self.prefs.light {
+            apply_theme(&self.ctx, self.prefs.light);
         }
         if prev != self.prefs {
             self.save_after = Some(Instant::now() + Duration::from_millis(350));
@@ -1156,7 +1369,7 @@ mod tests {
                 .as_nanos()
         ));
         let ctx = Context::default();
-        crate::style::setup(&ctx);
+        crate::style::setup(&ctx, false);
         let prefs = crate::store::Settings {
             volume: 0.,
             fallback: true,
@@ -1253,7 +1466,7 @@ mod tests {
         ));
         let db = crate::store::Store::open(&dir)?;
         let ctx = Context::default();
-        crate::style::setup(&ctx);
+        crate::style::setup(&ctx, false);
         let mut app = App::new(
             ctx.clone(),
             db,
@@ -1272,6 +1485,8 @@ mod tests {
         app.close(0);
         assert_eq!(app.tab().page, Page::Playlists);
         for width in [820., 1280., 1920.] {
+            app.prefs.light = width == 1280.;
+            apply_theme(&ctx, app.prefs.light);
             for page in [
                 Page::Settings,
                 Page::Playlists,
@@ -1281,6 +1496,13 @@ mod tests {
                 Page::Search("Rust".into(), Filters::default()),
             ] {
                 app.current().page = page.clone();
+                app.current().data.video = matches!(page, Page::Watch(_)).then(|| Item {
+                    title: "Test video".into(),
+                    channel: "Test creator".into(),
+                    owner: "owner".into(),
+                    ..Default::default()
+                });
+                app.current().data.channel_id = "owner".into();
                 app.current().data.streams = matches!(page, Page::Watch(_)).then(|| api::Streams {
                     video: String::new(),
                     audio: None,
@@ -1304,6 +1526,26 @@ mod tests {
                 let _ = ctx.run_ui(input.clone(), |ui| app.draw(ui));
                 let out = ctx.run_ui(input.clone(), |ui| app.draw(ui));
                 if matches!(page, Page::Watch(_)) {
+                    assert_eq!(ctx.global_style().visuals.dark_mode, !app.prefs.light);
+                    if width == 820. {
+                        let center = |label: &str| {
+                            out.shapes
+                                .iter()
+                                .find_map(|s| match &s.shape {
+                                    Shape::Text(t) if t.galley.text() == label => {
+                                        Some(t.pos.y + t.galley.size().y / 2.)
+                                    }
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| panic!("missing {label}"))
+                        };
+                        for label in ["Test creator", "Save to playlist"] {
+                            assert!(
+                                (center(label) - center("Subscribe")).abs() < 1.5,
+                                "{label} is off center"
+                            );
+                        }
+                    }
                     let controls = |out: &FullOutput| {
                         out.shapes
                             .iter()

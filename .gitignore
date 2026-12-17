@@ -1,1 +1,11 @@
 /target/
+.env
+.env.*
+*.sqlite3*
+/settings.json
+*.log
+*.dmp
+*.pfx
+*.pem
+Thumbs.db
+.DS_Store

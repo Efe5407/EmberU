@@ -51,6 +51,7 @@ impl Streams {
 }
 #[derive(Default, Debug)]
 pub struct Data {
+    pub avatar: String,
     pub storyboard: Option<Storyboard>,
     pub title: String,
     pub items: Vec<Item>,
@@ -188,7 +189,14 @@ pub fn thumbnail(url: &str) -> Result<eframe::egui::ColorImage> {
         .with_config()
         .limit(2 * 1024 * 1024)
         .read_to_vec()?;
-    let im = image::load_from_memory(&bytes)?;
+    // A small compressed file can expand to a very large allocation.
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(32 * 1024 * 1024);
+    reader.limits(limits);
+    let im = reader.decode()?;
     let im = if is_sheet(&url) {
         ensure!(im.width() <= 1024 && im.height() <= 1024);
         im.to_rgba8()
@@ -408,7 +416,9 @@ pub fn feed(page: &Page, token: &str) -> Result<Data> {
         },
         "WEB",
     )?;
-    d.title = label(&get(&r["metadata"], "channelMetadataRenderer")["title"]);
+    let channel = get(&r["metadata"], "channelMetadataRenderer");
+    d.avatar = thumb(&channel["avatar"]["thumbnails"]);
+    d.title = label(&channel["title"]);
     if d.title.is_empty() {
         d.title = label(&get(&r["metadata"], "playlistMetadataRenderer")["title"])
     }
@@ -451,6 +461,9 @@ pub fn related(id: &str) -> Result<Data> {
     collect(&root["secondaryResults"], &mut d, &mut HashSet::new());
     d.more.clear();
     for x in arr(&root["results"]["results"]["contents"]) {
+        if let Some(owner) = find(x, "videoOwnerRenderer") {
+            d.avatar = thumb(&owner["thumbnail"]["thumbnails"]);
+        }
         if x["itemSectionRenderer"]["targetId"] == "comments-section" {
             d.more = s(&get(x, "continuationCommand")["token"])
         }
@@ -785,6 +798,8 @@ mod tests {
         println!("preview sheet {:?} tile {:?}", sheet.resolution(), uv);
 
         let d = related(id)?;
+        ensure!(!d.avatar.is_empty(), "missing owner picture");
+        let _ = thumbnail(&d.avatar)?;
         println!("related {} {}", d.items.len(), d.more.len());
         let c = comments(&d.more)?;
         println!("comments {} {}", c.comments.len(), c.more.len());

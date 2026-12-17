@@ -3,7 +3,9 @@
 Inherited from `Jisakai/UnityManual` (`src/style.rs`, `chrome.rs`, `main.rs`) and Zed's One Dark overrides.
 Same family: translucent acrylic window, One Dark surfaces, `#e61924` accent, Inter UI font, hairline borders.
 
-## Palette (sRGB RRGGBBAA, from Zed settings + UnityManual style.rs)
+Dark glass remains the default. Light mode uses pale neutral surfaces, charcoal text and the same crimson accent. Video overlays use light text on black in both themes. The channel picture, name and actions share a 36 px centered row.
+
+## Dark palette (sRGB RRGGBBAA, from Zed settings + UnityManual style.rs)
 
 | Token | Value | Use |
 | --- | --- | --- |
@@ -43,7 +45,7 @@ Window: `ViewportBuilder::with_transparent(true)` + `DwmExtendFrameIntoClientAre
 - Press: scale/color feedback on pointer-down (instant), commit on release.
 - Springs, not eases: damping 1.0, response 0.30–0.40 default for tab switches, sidebar reveal, toast; bounce 0.8 only on momentum gestures (tab drag).
 - Animate from current on-screen value; interruptible; never lock input during transitions.
-- Seek bar tracks the pointer and commits the exact preview time on release. Fullscreen controls float above the video and fade after 2.4 seconds of inactivity.
+- Seek bar tracks the pointer and commits the exact preview time on release. Fullscreen controls span the bottom edge and fade after 2.4 seconds of inactivity.
 - Materials: translucent bars with content scrolling under; blur+scale together on enter ("materialize"); keep text near-white/semibold over translucent surfaces.
 - Reduced motion setting: short cross-fades only, no slides/overshoot.
 - Hover reveals on rows (e.g. save button) with 120 ms opacity only.

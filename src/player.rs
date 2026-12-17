@@ -8,7 +8,7 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
     },
     thread,
     time::Duration,
@@ -29,6 +29,7 @@ struct State {
 struct Shared {
     state: Mutex<State>,
     clock_tick: std::sync::Condvar,
+    read_failed: AtomicBool,
     stop: AtomicBool,
     ctx: egui::Context,
 }
@@ -57,6 +58,7 @@ impl Player {
         duration: f64,
     ) -> Self {
         let shared = Arc::new(Shared {
+            read_failed: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             clock_tick: std::sync::Condvar::new(),
             ctx: ctx.clone(),
@@ -91,6 +93,9 @@ impl Player {
             });
         }
         Self(shared)
+    }
+    pub fn read_failed(&self) -> bool {
+        self.0.read_failed.load(Relaxed)
     }
     pub fn poll(
         &self,
@@ -133,24 +138,64 @@ fn read_packet(input: &mut format::context::Input, index: usize) -> Result<Optio
 
 // Read compressed packets ahead of presentation so network range requests
 // don't block the next display deadline. Only one RGB frame is retained.
+struct Packets {
+    rx: std::sync::mpsc::Receiver<Result<Option<ff::Packet>>>,
+    bytes: Arc<AtomicUsize>,
+}
+impl Packets {
+    fn next(&self) -> Result<Option<ff::Packet>> {
+        let packet = self.rx.recv().context("reading stream: reader stopped")??;
+        if let Some(ref p) = packet {
+            self.bytes.fetch_sub(p.size(), Relaxed);
+        }
+        Ok(packet)
+    }
+}
 fn prefetch(
     mut input: format::context::Input,
     index: usize,
     sh: &Arc<Shared>,
     kind: Type,
-) -> std::sync::mpsc::Receiver<Result<Option<ff::Packet>>> {
-    let (tx, rx) = std::sync::mpsc::sync_channel(if kind == Type::Video { 90 } else { 128 });
+    resolved: bool,
+) -> Packets {
+    // Give a rejected direct stream time to recover while buffered packets play.
+    // Bound both packet count and compressed bytes, including high-bitrate video.
+    let (count, budget) = match (kind, resolved) {
+        (Type::Video, false) => (840, 6 * 1024 * 1024),
+        (Type::Video, true) => (120, 3 * 1024 * 1024),
+        (_, false) => (720, 512 * 1024),
+        _ => (128, 256 * 1024),
+    };
+    let (tx, rx) = std::sync::mpsc::sync_channel(count);
+    let bytes = Arc::new(AtomicUsize::new(0));
+    let queued = bytes.clone();
     let shared = sh.clone();
     thread::spawn(move || {
         while !shared.stop.load(Relaxed) {
+            while queued.load(Relaxed) >= budget {
+                if shared.stop.load(Relaxed) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
             let packet = read_packet(&mut input, index);
+            match &packet {
+                Ok(Some(p)) => {
+                    queued.fetch_add(p.size(), Relaxed);
+                }
+                Err(_) => {
+                    shared.read_failed.store(true, Relaxed);
+                    shared.ctx.request_repaint();
+                }
+                _ => {}
+            }
             let end = !matches!(&packet, Ok(Some(_)));
             if tx.send(packet).is_err() || end {
                 break;
             }
         }
     });
-    rx
+    Packets { rx, bytes }
 }
 fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64, resolved: bool) -> Result<()> {
     ff::init()?;
@@ -168,7 +213,7 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64, resolved: bool) -
     opts.set("initial_request_size", "262144");
     opts.set("multiple_requests", "1");
     opts.set("rw_timeout", "12000000");
-    opts.set("protocol_whitelist", "https,tls,tcp,file,crypto");
+    opts.set("protocol_whitelist", "https,tls,tcp,crypto");
     let mut input = format::input_with_interrupt_and_dictionary(
         url,
         move || weak.upgrade().is_none_or(|s| s.stop.load(Relaxed)),
@@ -200,7 +245,7 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64, resolved: bool) -
     if start > 0. {
         input.seek(((start + origin) * 1e6) as i64, ..)?
     }
-    let packets = prefetch(input, index, sh, kind);
+    let packets = prefetch(input, index, sh, kind, resolved);
     if kind == Type::Audio {
         let mut dec = decoder.audio()?;
         let device = cpal::default_host()
@@ -230,7 +275,7 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64, resolved: bool) -
                 if st.paused || !st.ready || st.clock > st.video_horizon + 0.15 {
                     return;
                 }
-                for pair in data.chunks_exact_mut(2) {
+                for pair in data.as_chunks_mut::<2>().0 {
                     let Some((l, r)) = st.samples.pop_front() else {
                         break;
                     };
@@ -265,7 +310,7 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64, resolved: bool) -
             if sh.stop.load(Relaxed) {
                 return Ok(());
             }
-            let packet = packets.recv().context("audio reader stopped")??;
+            let packet = packets.next()?;
             if let Some(p) = &packet {
                 dec.send_packet(p).context("reading stream: audio packet")?
             } else {
@@ -313,7 +358,13 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64, resolved: bool) -
         while !sh.stop.load(Relaxed) && !sh.state.lock().unwrap().samples.is_empty() {
             nap()
         }
-        sh.state.lock().unwrap().finished = true;
+        let mut st = sh.state.lock().unwrap();
+        ensure!(
+            st.duration <= 0. || st.clock + 2. >= st.duration,
+            "reading stream: premature audio end"
+        );
+        st.finished = true;
+        drop(st);
         sh.ctx.request_repaint();
     } else {
         let mut dec = decoder.video()?;
@@ -338,7 +389,7 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64, resolved: bool) -
             if sh.stop.load(Relaxed) {
                 return Ok(());
             }
-            let packet = packets.recv().context("video reader stopped")??;
+            let packet = packets.next()?;
             if let Some(p) = &packet {
                 dec.send_packet(p).context("reading stream: video packet")?
             } else {
@@ -366,7 +417,9 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64, resolved: bool) -
                 for row in rgb.data(0).chunks(rgb.stride(0)).take(h as usize) {
                     pixels.extend(
                         row[..w as usize * 3]
-                            .chunks_exact(3)
+                            .as_chunks::<3>()
+                            .0
+                            .iter()
                             .map(|p| egui::Color32::from_rgb(p[0], p[1], p[2])),
                     );
                 }
