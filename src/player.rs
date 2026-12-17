@@ -119,6 +119,28 @@ fn read_packet(input: &mut format::context::Input, index: usize) -> Result<Optio
         }
     }
 }
+
+// Read compressed packets ahead of presentation so network range requests
+// don't block the next display deadline. Only one RGB frame is retained.
+fn prefetch(
+    mut input: format::context::Input,
+    index: usize,
+    sh: &Arc<Shared>,
+    kind: Type,
+) -> std::sync::mpsc::Receiver<Result<Option<ff::Packet>>> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(if kind == Type::Video { 90 } else { 128 });
+    let shared = sh.clone();
+    thread::spawn(move || {
+        while !shared.stop.load(Relaxed) {
+            let packet = read_packet(&mut input, index);
+            let end = !matches!(&packet, Ok(Some(_)));
+            if tx.send(packet).is_err() || end {
+                break;
+            }
+        }
+    });
+    rx
+}
 fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64) -> Result<()> {
     ff::init()?;
     let weak = Arc::downgrade(sh);
@@ -126,6 +148,7 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64) -> Result<()> {
     // Media servers can reject open-ended byte ranges. Keep requests bounded.
     opts.set("request_size", "262144");
     opts.set("initial_request_size", "262144");
+    opts.set("multiple_requests", "1");
     opts.set("rw_timeout", "12000000");
     opts.set("protocol_whitelist", "https,tls,tcp,file,crypto");
     let mut input = format::input_with_interrupt_and_dictionary(
@@ -159,6 +182,7 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64) -> Result<()> {
     if start > 0. {
         input.seek(((start + origin) * 1e6) as i64, ..)?
     }
+    let packets = prefetch(input, index, sh, kind);
     if kind == Type::Audio {
         let mut dec = decoder.audio()?;
         let device = cpal::default_host()
@@ -219,7 +243,7 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64) -> Result<()> {
             if sh.stop.load(Relaxed) {
                 return Ok(());
             }
-            let packet = read_packet(&mut input, index)?;
+            let packet = packets.recv().context("audio reader stopped")??;
             if let Some(p) = &packet {
                 dec.send_packet(p)?
             } else {
@@ -247,7 +271,7 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64) -> Result<()> {
                     }
                     {
                         let mut st = sh.state.lock().unwrap();
-                        if st.samples.len() < rate as usize * 120 / 1000 {
+                        if st.samples.len() < rate as usize / 5 {
                             if first {
                                 st.clock = pts.max(start);
                                 first = false
@@ -292,7 +316,7 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64) -> Result<()> {
             if sh.stop.load(Relaxed) {
                 return Ok(());
             }
-            let packet = read_packet(&mut input, index)?;
+            let packet = packets.recv().context("video reader stopped")??;
             if let Some(p) = &packet {
                 dec.send_packet(p)?
             } else {
@@ -306,6 +330,11 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64) -> Result<()> {
                 if pts + 0.04 < start {
                     continue;
                 }
+                // Convert before the deadline, then present against the audio clock.
+                if !first && pts + 0.08 < sh.state.lock().unwrap().clock {
+                    continue;
+                }
+                scale.run(&frame, &mut rgb)?;
                 let clock = loop {
                     if sh.stop.load(Relaxed) {
                         return Ok(());
@@ -328,7 +357,6 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64) -> Result<()> {
                 if !first && sh.state.lock().unwrap().frame.is_some() {
                     continue;
                 }
-                scale.run(&frame, &mut rgb)?;
                 let mut pixels = Vec::with_capacity((w * h) as usize);
                 for row in rgb.data(0).chunks(rgb.stride(0)).take(h as usize) {
                     pixels.extend(

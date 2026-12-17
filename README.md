@@ -10,7 +10,7 @@ Extract the entire ZIP and open **ReTube/retube.exe**. Keep the FFmpeg DLLs besi
 .\retube.exe --watch 'https://www.youtube.com/watch?v=aqz-KE-bpKQ'
 ```
 
-Search for a video or channel, or use the clipboard button to open a YouTube link in the current tab. Right-click the address for clipboard options, a tab to duplicate or close it, or a video or channel to open it in a new tab or copy its link. Right-click the player for playback controls. Click a video or channel with the middle mouse button to open a new tab. Switching tabs stops decoding and preserves the position. Press Play to resume after returning.
+Search for a video or channel, or use the clipboard button to open a YouTube link in the current tab. Right-click the address for clipboard options, a tab to duplicate or close it, or a video or channel to open it in a new tab or copy its link. Right-click the player for playback controls. Click a video or channel with the middle mouse button to open a new tab. Switching tabs stops decoding and preserves the position. Press Play to resume after returning. Use the circular arrows to skip ten seconds. Hover over the timeline to preview a time. Fullscreen controls fade during playback and return when the pointer moves.
 
 | Shortcut | Action |
 | --- | --- |
@@ -21,6 +21,7 @@ Search for a video or channel, or use the clipboard button to open a YouTube lin
 | Ctrl+B | Show or hide the sidebar |
 | Alt+Left / Alt+Right | Back / forward |
 | Space | Play or pause |
+| M | Mute or restore volume |
 | Left / Right | Seek by five seconds |
 | F / Esc | Toggle / leave fullscreen |
 
@@ -46,6 +47,6 @@ Use `-Live` instead to include network integration tests and muted playback on t
 
 ## Credits
 
-Window setup and theme helpers are adapted from [UnityManual](https://github.com/Jisakai/UnityManual) with changes for ReTube. See LICENSE-UnityManual.txt. The One Dark palette has a fiery red accent and neutral glass highlights. Interaction design references [Apple Design](https://github.com/emilkowalski/skills/tree/main/skills/apple-design).
+Window setup and theme helpers are adapted from [UnityManual](https://github.com/Jisakai/UnityManual) with changes for ReTube. See LICENSE-UnityManual.txt. The One Dark palette has a crimson accent and neutral glass highlights. Interaction design references [Apple Design](https://github.com/emilkowalski/skills/tree/main/skills/apple-design).
 
 The portable build uses [FFmpeg shared libraries](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-16-13-58) from [FFmpeg source](https://github.com/FFmpeg/FFmpeg/tree/c00b149001) and the separate [yt-dlp executable](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12). See the corresponding upstream projects for build details, source and licenses.

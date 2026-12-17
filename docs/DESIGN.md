@@ -1,7 +1,7 @@
 # ReTube — Design notes
 
 Inherited from `Jisakai/UnityManual` (`src/style.rs`, `chrome.rs`, `main.rs`) and Zed's One Dark overrides.
-Same family: translucent acrylic window, One Dark surfaces, `#ff4527` accent, Inter UI font, hairline borders.
+Same family: translucent acrylic window, One Dark surfaces, `#e51b46` accent, Inter UI font, hairline borders.
 
 ## Palette (sRGB RRGGBBAA, from Zed settings + UnityManual style.rs)
 
@@ -10,7 +10,7 @@ Same family: translucent acrylic window, One Dark surfaces, `#ff4527` accent, In
 | WHITE | `#f2f4f8ff` | headings, active text |
 | BODY | `#d5dae3ff` | body text |
 | MUTED | `#abb2bfff` | secondary text, icons |
-| ACCENT | `#ff4527ff` | focus ring, primary, selected markers |
+| ACCENT | `#e51b46ff` | focus ring, primary, selected markers |
 | MINT | `#98c379ff` | success |
 | BASE | `#1c202694` | window base (over acrylic) |
 | PANEL | `#1c20268a` | sidebar / secondary panels |
@@ -21,8 +21,8 @@ Same family: translucent acrylic window, One Dark surfaces, `#ff4527` accent, In
 | HOVER | `#353b48a0` | hover fill |
 | ACTIVE | `#3e4451b8` | selected fill |
 | RAISED | `#282c34f8` | popovers, dialogs |
-| LINE | `#ffffff37` | 1px borders |
-| HAIRLINE | `#ffffff24` | dividers |
+| LINE | `#ffffff1d` | 1px borders |
+| HAIRLINE | `#ffffff12` | dividers |
 
 Window: `ViewportBuilder::with_transparent(true)` + `DwmExtendFrameIntoClientArea(-1)` + `window_vibrancy::apply_acrylic(Some((28,32,38,22)))`, fallback mica, fallback solid `#1c2026`. `clear_color` = transparent when acrylic active.
 
@@ -41,9 +41,9 @@ Window: `ViewportBuilder::with_transparent(true)` + `DwmExtendFrameIntoClientAre
 ## Motion (apple-design, emilkowalski)
 
 - Press: scale/color feedback on pointer-down (instant), commit on release.
-- Springs, not eases: damping 1.0, response 0.30–0.40 default for tab switches, sidebar reveal, toast; bounce 0.8 only on momentum gestures (seek bar flick, tab drag).
+- Springs, not eases: damping 1.0, response 0.30–0.40 default for tab switches, sidebar reveal, toast; bounce 0.8 only on momentum gestures (tab drag).
 - Animate from current on-screen value; interruptible; never lock input during transitions.
-- Seek bar: 1:1 drag, velocity handoff on release, momentum projection `(v/1000)*d/(1-d)`, d=0.998.
+- Seek bar tracks the pointer and commits the exact preview time on release. Fullscreen controls float above the video and fade after 2.4 seconds of inactivity.
 - Materials: translucent bars with content scrolling under; blur+scale together on enter ("materialize"); keep text near-white/semibold over translucent surfaces.
 - Reduced motion setting: short cross-fades only, no slides/overshoot.
 - Hover reveals on rows (e.g. save button) with 120 ms opacity only.

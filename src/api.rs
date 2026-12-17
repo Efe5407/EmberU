@@ -402,13 +402,19 @@ fn streams(r: &V, cap: u32, client: &str) -> Option<Streams> {
         } else {
             None
         };
-        if accessible(&url, 0) && audio.as_ref().is_none_or(|a| accessible(a, 0)) {
-            // Some servers return the first minute successfully but refuse seeks.
-            let mid = s(&video["contentLength"])
-                .parse::<u64>()
-                .unwrap_or_default()
-                / 2;
-            let limited = mid > 1024 && !accessible(&url, mid);
+        let mid = s(&video["contentLength"])
+            .parse::<u64>()
+            .unwrap_or_default()
+            / 2;
+        let (ok, limited) = std::thread::scope(|scope| {
+            let sound = scope.spawn(|| audio.as_ref().is_none_or(|a| accessible(a, 0)));
+            let seek = scope.spawn(|| mid > 1024 && !accessible(&url, mid));
+            (
+                accessible(&url, 0) && sound.join().unwrap_or(false),
+                seek.join().unwrap_or(false),
+            )
+        });
+        if ok {
             return Some(Streams {
                 video: url,
                 audio,

@@ -1,3 +1,4 @@
+include!("controls.rs");
 use crate::{Backdrop, api, app::App, model::*, style::*};
 use eframe::egui::*;
 use fastframe_ui::Input;
@@ -96,6 +97,9 @@ impl App {
             self.toggle_full()
         }
         if !ctx.egui_wants_keyboard_input() && matches!(self.tab().page, Page::Watch(_)) {
+            if key(Modifiers::NONE, Key::M) {
+                self.mute()
+            }
             if key(Modifiers::NONE, Key::Space) {
                 self.play_pause()
             }
@@ -902,7 +906,7 @@ impl App {
     fn video(&mut self, ui: &mut Ui) {
         let w = ui.available_width();
         let h = if self.full {
-            (ui.available_height() - 63.).max(120.)
+            ui.available_height().max(120.)
         } else {
             (w * 9. / 16.).min((self.ctx.content_rect().height() - 300.).max(200.))
         };
@@ -961,74 +965,7 @@ impl App {
         if res.clicked() {
             self.play_pause()
         }
-        let len = self.tab().data.duration;
-        let mut pos = self.seeking.unwrap_or(self.tab().pos);
-        let (bar, drag) = ui.allocate_exact_size(vec2(w, 18.), Sense::click_and_drag());
-        if (drag.dragged() || drag.clicked() || drag.drag_stopped())
-            && let Some(pt) = drag.interact_pointer_pos()
-        {
-            let velocity = if drag.drag_stopped() && !self.prefs.reduced {
-                ui.input(|i| i.pointer.velocity().x)
-            } else {
-                0.
-            };
-            let distance = if velocity.abs() > 450. {
-                (velocity * 0.499).clamp(-w * 0.05, w * 0.05)
-            } else {
-                0.
-            };
-            pos = ((pt.x + distance - bar.left()) / w).clamp(0., 1.) as f64 * len;
-            self.seeking = Some(pos);
-            if drag.drag_stopped() || drag.clicked() {
-                self.seeking = None;
-                self.seek(pos)
-            }
-        }
-        let end = bar.left() + w * (pos / len.max(1.)).clamp(0., 1.) as f32;
-        ui.painter().line_segment(
-            [bar.left_center(), bar.right_center()],
-            Stroke::new(4., ACTIVE),
-        );
-        ui.painter().line_segment(
-            [bar.left_center(), pos2(end, bar.center().y)],
-            Stroke::new(4., ACCENT),
-        );
-        ui.painter().circle_filled(
-            pos2(end, bar.center().y),
-            if drag.hovered() || drag.dragged() {
-                7.
-            } else {
-                5.
-            },
-            WHITE,
-        );
-        ui.horizontal(|ui| {
-            if ui
-                .button(if self.tab().paused { "Play" } else { "Pause" })
-                .clicked()
-            {
-                self.play_pause()
-            }
-            ui.label(txt(&format!("{} / {}", time(pos), time(len)), 13., BODY));
-            ui.add_space(8.);
-            ui.label(txt("Volume", 13., MUTED));
-            ui.add(Slider::new(&mut self.prefs.volume, 0.0..=1.).show_value(false));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .button(if self.full {
-                        "Exit fullscreen"
-                    } else {
-                        "Fullscreen"
-                    })
-                    .clicked()
-                {
-                    self.toggle_full()
-                }
-                if let Some(s) = &self.tab().data.streams {
-                    ui.label(txt(&s.quality, 12., MUTED));
-                }
-            });
-        });
+        self.controls(ui, r);
         if self.full {
             return;
         }
@@ -1243,14 +1180,25 @@ mod tests {
                         out.shapes
                             .iter()
                             .find_map(|s| match &s.shape {
-                                Shape::Text(t) if t.galley.text() == "Volume" => Some(t.pos),
+                                Shape::Text(t) if t.galley.text() == "0:00" => Some(t.pos),
                                 _ => None,
                             })
-                            .expect("volume control")
+                            .expect("playback clock")
                     };
                     app.current().busy = true;
-                    let loading = ctx.run_ui(input, |ui| app.draw(ui));
+                    let loading = ctx.run_ui(input.clone(), |ui| app.draw(ui));
                     assert_eq!(controls(&loading), controls(&out));
+                    app.full = true;
+                    let fullscreen = ctx.run_ui(input, |ui| app.draw(ui));
+                    let clock = controls(&fullscreen);
+                    assert!((680.0..770.0).contains(&clock.y), "{clock:?}");
+                    assert!(clock.x > 100. && clock.x < width - 100.);
+                    app.full = false;
+                    let volume = app.prefs.volume;
+                    app.mute();
+                    assert_eq!(app.prefs.volume, 0.);
+                    app.mute();
+                    assert_eq!(app.prefs.volume, volume);
                     app.current().busy = false;
                 }
                 let labels: Vec<_> = out

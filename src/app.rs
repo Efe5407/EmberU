@@ -91,6 +91,7 @@ pub struct App {
     pub player: Option<Player>,
     pub frame: Option<TextureHandle>,
     pub full: bool,
+    pub last_volume: f32,
     pub seeking: Option<f64>,
     last_save: Instant,
     pub sidebar: Spring,
@@ -125,6 +126,7 @@ impl App {
             player: None,
             frame: None,
             full: false,
+            last_volume: 0.65,
             seeking: None,
             last_save: Instant::now(),
             sidebar: Spring {
