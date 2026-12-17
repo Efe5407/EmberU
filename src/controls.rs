@@ -125,8 +125,7 @@ impl App {
     fn controls(&mut self, ui: &mut Ui, video: Rect) {
         let full = self.full;
         let panel = if full {
-            let width = (video.width() - 80.).clamp(300., 940.);
-            Rect::from_center_size(video.center_bottom() - vec2(0., 79.), vec2(width, 92.))
+            video.with_min_y(video.bottom() - 62.)
         } else {
             ui.allocate_exact_size(vec2(video.width(), 78.), Sense::hover())
                 .0
@@ -156,13 +155,8 @@ impl App {
             ui.set_opacity(fade);
             if full {
                 ui.interact(panel, ui.scope_id().with("backdrop"), Sense::click());
-                ui.painter().rect(
-                    panel,
-                    20,
-                    Color32::from_rgba_unmultiplied(16, 18, 23, 228),
-                    Stroke::new(1., LINE),
-                    StrokeKind::Inside,
-                );
+                ui.painter()
+                    .rect_filled(panel, 0, Color32::from_black_alpha(174));
                 let title_rect = Rect::from_min_size(
                     video.left_top() + vec2(28., 24.),
                     vec2((video.width() - 56.).min(740.), 38.),
@@ -186,12 +180,18 @@ impl App {
                     WHITE,
                 );
             }
-            let content = panel.shrink2(if full { vec2(22., 10.) } else { vec2(3., 3.) });
+            let content = panel.shrink2(if full { vec2(16., 0.) } else { vec2(3., 3.) });
             ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
+                if full {
+                    ui.spacing_mut().item_spacing.y = 0.;
+                }
                 let w = content.width();
                 let len = self.tab().data.duration;
                 let mut pos = self.seeking.unwrap_or(self.tab().pos);
-                let (bar, drag) = ui.allocate_exact_size(vec2(w, 24.), Sense::click_and_drag());
+                let (bar, drag) = ui.allocate_exact_size(
+                    vec2(w, if full { 19. } else { 24. }),
+                    Sense::click_and_drag(),
+                );
                 let at = |x: f32| ((x - bar.left()) / bar.width()).clamp(0., 1.) as f64 * len;
                 if len > 0.
                     && (drag.dragged() || drag.clicked() || drag.drag_stopped())
@@ -207,7 +207,7 @@ impl App {
                 let hot = drag.hovered() || drag.dragged();
                 let end = bar.left() + w * (pos / len.max(1.)).clamp(0., 1.) as f32;
                 let track =
-                    Rect::from_center_size(bar.center(), vec2(w, if hot { 6. } else { 4. }));
+                    Rect::from_center_size(bar.center(), vec2(w, if hot { 5. } else { 3. }));
                 let p = ui.painter();
                 p.rect_filled(track, 3, Color32::from_white_alpha(56));
                 if end > bar.left() {
@@ -223,10 +223,29 @@ impl App {
                     && let Some(pt) = ui.input(|i| i.pointer.hover_pos())
                 {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    let seconds = at(pt.x);
+                    let tile = self.tab().data.storyboard.as_ref().map(|b| b.tile(seconds));
                     let center = pos2(
-                        pt.x.clamp(bar.left() + 44., bar.right() - 44.),
-                        bar.top() - 17.,
+                        pt.x.clamp(bar.left() + 96., bar.right() - 96.),
+                        bar.top() - 22.,
                     );
+                    if let Some((url, uv)) = tile {
+                        let preview =
+                            Rect::from_center_size(center - vec2(0., 66.), vec2(176., 99.));
+                        p.rect_filled(preview.expand(2.), 8, Color32::from_black_alpha(216));
+                        if let Some(texture) = self.thumb(&url) {
+                            let inset = Vec2::splat(0.5) / texture.resolution_vec2();
+                            Image::from_texture(&texture)
+                                .uv(uv.shrink2(inset))
+                                .corner_radius(6)
+                                .paint_at(ui, preview);
+                        } else {
+                            Spinner::new().color(WHITE).paint_at(
+                                ui,
+                                Rect::from_center_size(preview.center(), Vec2::splat(22.)),
+                            );
+                        }
+                    }
                     p.rect_filled(
                         Rect::from_center_size(center, vec2(84., 30.)),
                         8,
@@ -235,7 +254,7 @@ impl App {
                     p.text(
                         center,
                         Align2::CENTER_CENTER,
-                        time(at(pt.x)),
+                        time(seconds),
                         med(14.),
                         WHITE,
                     );

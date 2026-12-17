@@ -857,7 +857,6 @@ impl App {
             return;
         }
         self.current().pos = t.clamp(0., (self.tab().data.duration - 0.25).max(0.));
-        self.frame = None;
         self.player = None;
         self.start()
     }
@@ -917,6 +916,13 @@ impl App {
             let size = t.resolution_vec2();
             let rect = Rect::from_center_size(r.center(), size * (w / size.x).min(h / size.y));
             Image::from_texture(t).paint_at(ui, rect);
+            if self.waiting_for_frame || self.tab().busy {
+                ui.painter()
+                    .circle_filled(r.center(), 26., Color32::from_black_alpha(166));
+                Spinner::new()
+                    .color(WHITE)
+                    .paint_at(ui, Rect::from_center_size(r.center(), Vec2::splat(32.)));
+            }
         } else if self.tab().busy || self.player.is_some() {
             Spinner::new()
                 .color(ACCENT)
@@ -1133,6 +1139,109 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Opt in separately from the short live suite. Drive the real Watch page
+    // including texture updates, fallback, navigation and history checkpoints.
+    #[test]
+    #[ignore = "set RETUBE_SOAK_SECONDS to run an extended muted playback test"]
+    fn sustained_watch() -> anyhow::Result<()> {
+        let Ok(value) = std::env::var("RETUBE_SOAK_SECONDS") else {
+            return Ok(());
+        };
+        let target = value.parse::<u64>()?.clamp(10, 600);
+        let dir = std::env::temp_dir().join(format!(
+            "retube-soak-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        let ctx = Context::default();
+        crate::style::setup(&ctx);
+        let prefs = crate::store::Settings {
+            volume: 0.,
+            fallback: true,
+            ..Default::default()
+        };
+        let mut app = App::new(
+            ctx.clone(),
+            crate::store::Store::open(&dir)?,
+            prefs,
+            Backdrop::Solid,
+            Page::Watch("aqz-KE-bpKQ".into()),
+        );
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440., 900.))),
+            ..Default::default()
+        };
+        let begin = Instant::now();
+        let mut last = None;
+        let mut report = 10;
+        let mut frames = 0;
+        let mut longest = Duration::ZERO;
+        let mut stalls = 0;
+        loop {
+            let tick = Instant::now();
+            let output = ctx.run_ui(input.clone(), |ui| app.draw(ui));
+            let _meshes = ctx.tessellate(output.shapes, output.pixels_per_point);
+            let t = app.tab();
+            anyhow::ensure!(
+                t.data.error.is_empty(),
+                "at {:.2}s: {}",
+                t.pos,
+                t.data.error
+            );
+            if let Some(texture) = &app.frame
+                && output
+                    .textures_delta
+                    .set
+                    .iter()
+                    .any(|(id, _)| *id == texture.id())
+            {
+                frames += 1;
+                if let Some(prev) = last.replace(tick) {
+                    let gap = tick.duration_since(prev);
+                    longest = longest.max(gap);
+                    if gap > Duration::from_millis(250) {
+                        stalls += 1;
+                        println!("gap {gap:?} at {:.2}s", t.pos)
+                    }
+                } else {
+                    println!("first frame {:?}", begin.elapsed())
+                }
+            }
+            if t.pos >= report as f64 || t.pos >= target as f64 {
+                let s = t.data.streams.as_ref().unwrap();
+                println!(
+                    "{:.2}s {} {}p frames={frames} max_gap={longest:?} gaps_over_250ms={stalls}",
+                    t.pos, s.quality, s.height
+                );
+                report += 10;
+            }
+            if t.pos >= target as f64 {
+                break;
+            }
+            anyhow::ensure!(
+                begin.elapsed().as_secs() < target + 60,
+                "timed out at {:.2}s",
+                t.pos
+            );
+            std::thread::sleep(Duration::from_millis(16).saturating_sub(tick.elapsed()));
+        }
+        app.open(Page::History, false);
+        anyhow::ensure!(
+            last.is_some_and(|t| t.elapsed() < Duration::from_secs(1)),
+            "video stopped advancing"
+        );
+        assert!(app.player.is_none() && app.frame.is_none());
+        assert!(app.db.position("aqz-KE-bpKQ") >= target as f64);
+        drop(app);
+        for name in ["library.sqlite3", "settings.json"] {
+            std::fs::remove_file(dir.join(name))?
+        }
+        std::fs::remove_dir(dir)?;
+        anyhow::ensure!(frames > target * 10, "too few video frames");
+        Ok(())
+    }
     #[test]
     fn shell_and_navigation() -> anyhow::Result<()> {
         let dir = std::env::temp_dir().join(format!(
@@ -1210,7 +1319,7 @@ mod tests {
                     app.full = true;
                     let fullscreen = ctx.run_ui(input.clone(), |ui| app.draw(ui));
                     let clock = controls(&fullscreen);
-                    assert!((680.0..770.0).contains(&clock.y), "{clock:?}");
+                    assert!((735.0..795.0).contains(&clock.y), "{clock:?}");
                     assert!(clock.x > 100. && clock.x < width - 100.);
                     let quality_pos = |out: &FullOutput| {
                         out.shapes

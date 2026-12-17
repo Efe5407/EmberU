@@ -91,6 +91,7 @@ pub struct App {
     textures: VecDeque<(u64, String, Option<TextureHandle>)>,
     pub player: Option<Player>,
     pub frame: Option<TextureHandle>,
+    pub waiting_for_frame: bool,
     pub full: bool,
     pub last_volume: f32,
     pub seeking: Option<f64>,
@@ -127,6 +128,7 @@ impl App {
             textures: Default::default(),
             player: None,
             frame: None,
+            waiting_for_frame: false,
             full: false,
             last_volume: 0.65,
             seeking: None,
@@ -190,6 +192,7 @@ impl App {
         self.record();
         self.player = None;
         self.frame = None;
+        self.waiting_for_frame = false;
         self.seeking = None;
         self.save_menu = false;
         if self.full {
@@ -214,6 +217,7 @@ impl App {
         }
     }
     pub fn start(&mut self) {
+        self.waiting_for_frame = self.tab().data.streams.is_some();
         let t = self.tab();
         if let Some(streams) = &t.data.streams {
             self.player = Some(Player::start(
@@ -364,7 +368,12 @@ impl App {
         let Page::Watch(id) = self.tab().page.clone() else {
             return;
         };
-        let cap = self.tab().resolution.unwrap_or(self.prefs.quality);
+        // Recovery shouldn't silently raise the bitrate of a playing video.
+        let cap = self
+            .tab()
+            .resolution
+            .or_else(|| self.tab().data.streams.as_ref().map(|s| s.height))
+            .unwrap_or(self.prefs.quality);
         self.player = None;
         self.current().busy = true;
         self.current().paused = false;
@@ -451,6 +460,17 @@ impl App {
                 self.ctx
                     .load_texture("thumbnail", x, TextureOptions::LINEAR)
             });
+            if api::is_sheet(&url)
+                && self
+                    .textures
+                    .iter()
+                    .filter(|(_, u, _)| api::is_sheet(u))
+                    .count()
+                    >= 3
+                && let Some(old) = self.textures.iter().position(|(_, u, _)| api::is_sheet(u))
+            {
+                self.textures.remove(old);
+            }
             self.textures.push_back((id, url, tex));
             if self.textures.len() > 32 {
                 self.textures.pop_front();
@@ -461,6 +481,7 @@ impl App {
             self.current().pos = pos;
             self.current().data.duration = len;
             if let Some(im) = im {
+                self.waiting_for_frame = false;
                 if let Some(tex) = &mut self.frame
                     && tex.resolution() == im.resolution()
                 {
@@ -470,6 +491,7 @@ impl App {
                 }
             }
             if let Some(e) = err {
+                self.waiting_for_frame = false;
                 self.player = None;
                 if self.prefs.fallback
                     && self
@@ -488,6 +510,7 @@ impl App {
                 self.current().data.error = e;
                 self.current().paused = true
             } else if done {
+                self.waiting_for_frame = false;
                 self.player = None;
                 self.current().paused = true;
                 self.current().pos = len;
@@ -509,7 +532,16 @@ impl App {
             return tex;
         }
         let url = url.to_string();
-        if self.pending.len() < 5 && self.pending.insert((id, url.clone())) {
+        let room = if api::is_sheet(&url) {
+            self.pending
+                .iter()
+                .filter(|(_, u)| api::is_sheet(u))
+                .count()
+                < 2
+        } else {
+            self.pending.len() < 5
+        };
+        if room && self.pending.insert((id, url.clone())) {
             let tx = self.images.clone();
             let ctx = self.ctx.clone();
             std::thread::spawn(move || {

@@ -15,6 +15,7 @@ use std::{
 };
 
 struct State {
+    video_horizon: f64,
     samples: VecDeque<(f32, f32)>,
     clock: f64,
     volume: f32,
@@ -60,6 +61,7 @@ impl Player {
             clock_tick: std::sync::Condvar::new(),
             ctx: ctx.clone(),
             state: Mutex::new(State {
+                video_horizon: position,
                 samples: VecDeque::with_capacity(8192),
                 clock: position,
                 volume,
@@ -71,6 +73,7 @@ impl Player {
                 duration,
             }),
         });
+        let resolved = streams.quality == "yt-dlp";
         for kind in [Type::Audio, Type::Video] {
             let sh = shared.clone();
             let url = if kind == Type::Video {
@@ -82,7 +85,7 @@ impl Player {
                     .unwrap_or_else(|| streams.video.clone())
             };
             thread::spawn(move || {
-                if let Err(e) = decode(&sh, &url, kind, position) {
+                if let Err(e) = decode(&sh, &url, kind, position, resolved) {
                     sh.fail(format!("{kind:?} · {e:#}"))
                 }
             });
@@ -115,6 +118,11 @@ fn read_packet(input: &mut format::context::Input, index: usize) -> Result<Optio
     loop {
         let mut packet = ff::Packet::empty();
         match packet.read(input) {
+            // A failed HTTP range can leave a truncated packet ahead of the
+            // actual I/O error. Don't pass it to the decoder as a valid frame.
+            Ok(()) if packet.stream() == index && packet.is_corrupt() => {
+                anyhow::bail!("reading stream: damaged media packet")
+            }
             Ok(()) if packet.stream() == index => return Ok(Some(packet)),
             Ok(()) | Err(ff::Error::InvalidData) => continue,
             Err(ff::Error::Eof) => return Ok(None),
@@ -144,12 +152,19 @@ fn prefetch(
     });
     rx
 }
-fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64) -> Result<()> {
+fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64, resolved: bool) -> Result<()> {
     ff::init()?;
     let weak = Arc::downgrade(sh);
     let mut opts = ff::Dictionary::new();
     // Media servers can reject open-ended byte ranges. Keep requests bounded.
-    opts.set("request_size", "262144");
+    opts.set(
+        "request_size",
+        if resolved && kind == Type::Video {
+            "2097152"
+        } else {
+            "262144"
+        },
+    );
     opts.set("initial_request_size", "262144");
     opts.set("multiple_requests", "1");
     opts.set("rw_timeout", "12000000");
@@ -210,7 +225,9 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64) -> Result<()> {
                 let Ok(mut st) = shared.state.try_lock() else {
                     return;
                 };
-                if st.paused || !st.ready {
+                // Don't run away from a stalled video connection. Resume once
+                // the decoder has seen more timestamps, including sparse frames.
+                if st.paused || !st.ready || st.clock > st.video_horizon + 0.15 {
                     return;
                 }
                 for pair in data.chunks_exact_mut(2) {
@@ -250,7 +267,7 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64) -> Result<()> {
             }
             let packet = packets.recv().context("audio reader stopped")??;
             if let Some(p) = &packet {
-                dec.send_packet(p)?
+                dec.send_packet(p).context("reading stream: audio packet")?
             } else {
                 dec.send_eof()?
             }
@@ -323,7 +340,7 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64) -> Result<()> {
             }
             let packet = packets.recv().context("video reader stopped")??;
             if let Some(p) = &packet {
-                dec.send_packet(p)?
+                dec.send_packet(p).context("reading stream: video packet")?
             } else {
                 dec.send_eof()?
             }
@@ -335,8 +352,13 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64) -> Result<()> {
                 if pts + 0.04 < start {
                     continue;
                 }
+                let clock = {
+                    let mut state = sh.state.lock().unwrap();
+                    state.video_horizon = state.video_horizon.max(pts);
+                    state.clock
+                };
                 // Convert before the deadline, then present against the audio clock.
-                if !first && pts + 0.08 < sh.state.lock().unwrap().clock {
+                if !first && pts + 0.08 < clock {
                     continue;
                 }
                 scale.run(&frame, &mut rgb)?;
@@ -381,6 +403,12 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64) -> Result<()> {
             }
         }
         ensure!(!first, "no video frames");
+        let mut st = sh.state.lock().unwrap();
+        ensure!(
+            st.duration <= 0. || st.video_horizon + 2. >= st.duration,
+            "reading stream: premature video end"
+        );
+        st.video_horizon = f64::INFINITY;
     }
     Ok(())
 }

@@ -51,6 +51,7 @@ impl Streams {
 }
 #[derive(Default, Debug)]
 pub struct Data {
+    pub storyboard: Option<Storyboard>,
     pub title: String,
     pub items: Vec<Item>,
     pub video: Option<Item>,
@@ -61,6 +62,99 @@ pub struct Data {
     pub comments: Vec<(String, String)>,
     pub more: String,
     pub channel_id: String,
+}
+#[derive(Debug)]
+pub struct Storyboard {
+    template: String,
+    count: usize,
+    columns: usize,
+    rows: usize,
+    interval: f64,
+}
+impl Storyboard {
+    fn parse(spec: &str, duration: f64) -> Option<Self> {
+        let mut parts = spec.split('|');
+        let base = parts.next()?;
+        if !is_sheet(base) {
+            return None;
+        }
+        parts
+            .enumerate()
+            .filter_map(|(level, description)| {
+                let fields: Vec<_> = description.split('#').collect();
+                if fields.len() != 8 {
+                    return None;
+                }
+                let number = |n: usize| fields[n].parse::<usize>().ok();
+                let (w, h, count, columns, rows, ms) = (
+                    number(0)?,
+                    number(1)?,
+                    number(2)?,
+                    number(3)?,
+                    number(4)?,
+                    number(5)?,
+                );
+                if count == 0
+                    || w == 0
+                    || h == 0
+                    || columns == 0
+                    || rows == 0
+                    || w.checked_mul(columns)? > 1024
+                    || h.checked_mul(rows)? > 1024
+                {
+                    return None;
+                }
+                let interval = if ms > 0 {
+                    ms as f64 / 1000.
+                } else {
+                    duration / count as f64
+                };
+                if interval <= 0. {
+                    return None;
+                }
+                let mut template = base
+                    .replace("$L", &level.to_string())
+                    .replace("$N", fields[6]);
+                if !fields[7].is_empty() {
+                    template.push(if template.contains('?') { '&' } else { '?' });
+                    template.push_str("sigh=");
+                    template.push_str(fields[7]);
+                }
+                Some((
+                    w.min(180),
+                    Self {
+                        template,
+                        count,
+                        columns,
+                        rows,
+                        interval,
+                    },
+                ))
+            })
+            .max_by_key(|(w, _)| *w)
+            .map(|(_, board)| board)
+    }
+    pub fn tile(&self, seconds: f64) -> (String, eframe::egui::Rect) {
+        use eframe::egui::{Rect, pos2, vec2};
+        let n = ((seconds / self.interval) as usize).min(self.count - 1);
+        let per = self.columns * self.rows;
+        let url = self.template.replace("$M", &(n / per).to_string());
+        let dx = 1. / self.columns as f32;
+        let dy = 1. / self.rows as f32;
+        (
+            url,
+            Rect::from_min_size(
+                pos2(
+                    (n % self.columns) as f32 * dx,
+                    (n % per / self.columns) as f32 * dy,
+                ),
+                vec2(dx, dy),
+            ),
+        )
+    }
+}
+pub fn is_sheet(url: &str) -> bool {
+    url.starts_with("https://i.ytimg.com/sb/")
 }
 fn post(method: &str, mut body: V, client: &str) -> Result<V> {
     let version = match client {
@@ -88,14 +182,19 @@ pub fn thumbnail(url: &str) -> Result<eframe::egui::ColorImage> {
     };
     ensure!(url.starts_with("https://"));
     let bytes = HTTP
-        .get(url)
+        .get(url.as_str())
         .call()?
         .body_mut()
         .with_config()
         .limit(2 * 1024 * 1024)
         .read_to_vec()?;
     let im = image::load_from_memory(&bytes)?;
-    let im = im.thumbnail(im.width().min(320), 240).to_rgba8();
+    let im = if is_sheet(&url) {
+        ensure!(im.width() <= 1024 && im.height() <= 1024);
+        im.to_rgba8()
+    } else {
+        im.thumbnail(im.width().min(320), 240).to_rgba8()
+    };
     Ok(eframe::egui::ColorImage::from_rgba_unmultiplied(
         [im.width() as _, im.height() as _],
         &im,
@@ -585,6 +684,12 @@ pub fn watch(id: &str, cap: u32, client: &str, allow_fallback: bool) -> Result<D
         );
         if v["title"].is_string() {
             d.duration = s(&v["lengthSeconds"]).parse().unwrap_or_default();
+            if d.storyboard.is_none()
+                && let Some(spec) =
+                    r["storyboards"]["playerStoryboardSpecRenderer"]["spec"].as_str()
+            {
+                d.storyboard = Storyboard::parse(spec, d.duration);
+            }
             // A pasted watch URL can still point to a Short. The dedicated
             // Shorts route redirects normal videos back to the watch page.
             if !checked_short && d.duration <= 180.0 {
@@ -672,6 +777,13 @@ mod tests {
         let d = watch(id, 720, "Auto", false)?;
         println!("{} {:?}", d.title, d.streams.as_ref().map(|x| &x.quality));
         ensure!(d.streams.is_some(), "{}", d.error);
+        let board = d.storyboard.as_ref().context("missing storyboard")?;
+        let (url, uv) = board.tile(165.);
+        let sheet = thumbnail(&url)?;
+        ensure!(sheet.resolution()[0] as f32 * uv.width() >= 48.);
+        assert_ne!(url, board.tile(0.).0);
+        println!("preview sheet {:?} tile {:?}", sheet.resolution(), uv);
+
         let d = related(id)?;
         println!("related {} {}", d.items.len(), d.more.len());
         let c = comments(&d.more)?;

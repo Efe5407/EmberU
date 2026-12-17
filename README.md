@@ -10,7 +10,7 @@ Extract the entire ZIP and open **ReTube/retube.exe**. Keep the FFmpeg DLLs besi
 .\retube.exe --watch 'https://www.youtube.com/watch?v=aqz-KE-bpKQ'
 ```
 
-Search for a video or channel, or use the clipboard button to open a YouTube link in the current tab. Right-click the address for clipboard options, a tab to duplicate or close it, or a video or channel to open it in a new tab or copy its link. Right-click the player for playback controls. Click a video or channel with the middle mouse button to open a new tab. Switching tabs stops decoding and preserves the position. Press Play to resume after returning. Use the circular arrows to skip ten seconds. Hover over the timeline to preview a time. Click the resolution beside fullscreen to select a quality for this video. Auto uses your Settings limit. Switching resolution retains the current position and pause state while the new stream loads. Fullscreen controls fade during playback and return when the pointer moves.
+Search for a video or channel, or use the clipboard button to open a YouTube link in the current tab. Right-click the address for clipboard options, a tab to duplicate or close it, or a video or channel to open it in a new tab or copy its link. Right-click the player for playback controls. Click a video or channel with the middle mouse button to open a new tab. Switching tabs stops decoding and preserves the position. Press Play to resume after returning. Use the circular arrows to skip ten seconds. Hover or drag on the timeline for a timestamp and, when YouTube provides a storyboard, a scene preview. Seeking keeps the last frame visible with a loading spinner. Click the resolution beside fullscreen to select a quality for this video. Auto uses your Settings limit. Switching resolution retains the current position and pause state while the new stream loads. A thin full-width strip at the bottom of fullscreen fades during playback and returns when the pointer moves.
 
 | Shortcut | Action |
 | --- | --- |
@@ -43,7 +43,7 @@ The tested setup uses Rust stable for `x86_64-pc-windows-gnu`, MSYS2 MinGW64 GCC
 .\build.ps1 -Test
 ```
 
-Use `-Live` instead to include network integration tests and muted playback on the default audio device. Tests use temporary libraries. The live checks depend on YouTube availability and public test videos.
+Use `-Live` instead to include network integration tests and muted playback on the default audio device. For a longer headless playback check, set the RETUBE_SOAK_SECONDS environment variable to 120 before running the live suite. It reports frame gaps and exercises recovery, texture updates and history using a temporary library. The live checks depend on YouTube availability and public test videos.
 
 ## Credits
 
