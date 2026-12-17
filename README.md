@@ -57,7 +57,7 @@ Subscriptions, playlist membership, ordering and watch positions live in `%LOCAL
 In **Settings → Lab → Suggestion keywords**, type a phrase and press comma or Enter, or paste a comma-separated list. For example, `watercolor, rock climbing, live jazz,` adds three interests. Click a chip to remove it. Changes save automatically. Home rotates through up to ten of your keywords on each refresh. Ember sends each selected keyword to YouTube as a search query.
 
 Home can also request related suggestions for up to three recent videos from distinct channels. The mix limits repeated channels and filters previously watched videos from the last 500 history entries. Turn off **Use my watch history for Home recommendations** to use only your keywords. With neither history nor keywords, Ember requests an anonymous Home feed and falls back to popular videos from the past week. No topics are preselected. YouTube receives individual video IDs, search queries and network requests. Your database stays on your PC.
-InnerTube is unofficial. Results, formats and availability can change. Age-restricted or sign-in-only videos may fail. Shorts and livestreams are intentionally excluded. If a stream expires, refresh the tab.
+InnerTube is unofficial. Results, formats and availability can change. Age-restricted or sign-in-only videos may fail. Live streams are excluded. Shorts are hidden by default. Disable **Hide Shorts** to allow supported Shorts cards and links. If a stream expires, refresh the tab.
 
 The optional yt-dlp resolver is off by default. If playback fails, use **Use yt-dlp for this video** to resolve that video once. Enable **Recover failed streams automatically** in Settings to allow recovery when a stream is unavailable or a media request fails. For videos longer than a minute, Ember checks a small range later in the stream. If YouTube rejects it, Ember prepares a replacement locally while playback continues. A seek can still take longer if a replacement is not ready. Some videos may require a JavaScript runtime such as Node on PATH. The 1080p default limits resolution, and the format may be lower depending on availability.
 
@@ -68,6 +68,15 @@ If a saved link is missing, Ember can prepare the most recent unfinished video i
 For videos that previously needed recovery, Ember remembers the working resolution with the history entry. A direct open can start finding replacement links while it loads the video details.
 
 With automatic recovery enabled, Ember can reuse replacement streams for recent videos. When saving history is also enabled, Ember stores Windows-protected playback links for up to eight unfinished videos in the local library. The links are usable for up to two hours per save or until shortly before their server expiration, whichever comes first. No video files are saved. Clearing history or disabling either option removes the stored links. Expired links are ignored and purged when the app starts.
+
+## Desktop and player controls
+
+- Right-click a video for queue, background tab, history and recommendation actions. Undo a removal within five seconds. Marking a video unwatched removes its history entry and resume position.
+- Drag tabs to reorder them. Ctrl+Shift+T reopens a closed page. Mouse back and forward buttons follow the current tab’s history.
+- T toggles theater mode. P opens the current video in a separate, resizable always-on-top window. Changing tabs ends picture-in-picture. Press P or Escape to return. Double-click video for fullscreen. Scroll over video to change volume.
+- Playback options include remembered speed from 0.5× to 2×. Speed changes also change pitch. Chapters are read from timestamped description lines. Windows media controls can display the active title and send play and pause commands.
+- In Settings, star a keyword to give it twice as many slots per round when results are available. Hide watched videos, reset hidden recommendations or switch to a compact grid. Clearing the cache removes cached images and protected links without deleting your library.
+- Optional session restore saves up to 32 pages including searches on this PC independently of history. Background pages load when selected. Optional update checks query the latest public GitHub release at startup. Updates are installed manually.
 
 ## Building from source
 

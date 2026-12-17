@@ -11,8 +11,8 @@ pub const BODY: Color32 = rgba(0xd5dae3ff);
 pub const MUTED: Color32 = rgba(0xabb2bfff);
 pub const ACCENT: Color32 = rgba(crate::icon::CRIMSON);
 pub const MINT: Color32 = rgba(0x98c379ff);
-pub const BASE: Color32 = rgba(0x1c20267e);
-pub const PANEL: Color32 = rgba(0x1c202675);
+pub const BASE: Color32 = rgba(0x1c202673);
+pub const PANEL: Color32 = rgba(0x1c20266d);
 pub const PANEL_FOCUS: Color32 = rgba(0xe6192488);
 pub const TAB_BAR: Color32 = rgba(0x1c20266e);
 pub const TAB_ACTIVE: Color32 = rgba(0x282c34c4);
@@ -58,18 +58,18 @@ impl Palette {
             body: if light { rgba(0x313741ff) } else { BODY },
             muted: if light { rgba(0x515864ff) } else { MUTED },
             mint: if light { rgba(0x226838ff) } else { MINT },
-            base: if light { rgba(0xf5f6f9dd) } else { BASE },
-            panel: if light { rgba(0xedf0f5e5) } else { PANEL },
+            base: if light { rgba(0xcbd0d798) } else { BASE },
+            panel: if light { rgba(0xc1c7cf92) } else { PANEL },
             panel_focus: if light { rgba(0xce15235e) } else { PANEL_FOCUS },
-            tab_bar: if light { rgba(0xe5e9f0ea) } else { TAB_BAR },
-            tab_active: if light { rgba(0xfffffff5) } else { TAB_ACTIVE },
-            toolbar: if light { rgba(0xf6f8fbeb) } else { TOOLBAR },
+            tab_bar: if light { rgba(0xbfc5ce91) } else { TAB_BAR },
+            tab_active: if light { rgba(0xe4e8edbe) } else { TAB_ACTIVE },
+            toolbar: if light { rgba(0xd3d8df95) } else { TOOLBAR },
             active_line: if light { rgba(0x22273312) } else { ACTIVE_LINE },
             line: if light { rgba(0x1924322b) } else { LINE },
             hairline: if light { rgba(0x1924321c) } else { HAIRLINE },
-            raised: if light { rgba(0xfcfcfdff) } else { RAISED },
-            ink: if light { rgba(0xffffffc9) } else { INK },
-            tile: if light { rgba(0xffffff9e) } else { TILE },
+            raised: if light { rgba(0xe0e4e9fc) } else { RAISED },
+            ink: if light { rgba(0xdde2e89f) } else { INK },
+            tile: if light { rgba(0xe4e8ef62) } else { TILE },
             hover: if light { rgba(0xb2bed04a) } else { HOVER },
             active: if light { rgba(0x9facbf62) } else { ACTIVE },
         }
@@ -97,7 +97,7 @@ pub fn apply_theme(ctx: &Context, light: bool) {
         SystemTheme::Dark
     }));
     let colors = Palette::new(light);
-    let name = if light { "Porcelain" } else { "One Dark" };
+    let name = if light { "Frost" } else { "One Dark" };
     // Give Fastframe's own controls the same palette as the reader's painted panels.
     let theme = fastframe_ui::Theme::fastframe();
     let mut c = if light { theme.light } else { theme.dark };

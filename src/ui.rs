@@ -1,4 +1,5 @@
 include!("controls.rs");
+include!("actions.rs");
 use crate::{Backdrop, api, app::App, model::*, style::*};
 use eframe::egui::*;
 use fastframe_ui::Input;
@@ -78,28 +79,49 @@ impl App {
         if key(Modifiers::COMMAND, Key::B) {
             self.prefs.sidebar = !self.prefs.sidebar
         }
-        if key(Modifiers::COMMAND, Key::T) {
+        if key(Modifiers::COMMAND | Modifiers::SHIFT, Key::T) {
+            if let Some(p) = self.extra.closed.pop_back() {
+                self.open(p, true)
+            }
+        } else if key(Modifiers::COMMAND, Key::T) {
             self.open(Page::Home, true)
         }
         if key(Modifiers::COMMAND, Key::W) {
             self.close(self.active)
         }
         if key(Modifiers::COMMAND, Key::K) || key(Modifiers::COMMAND, Key::F) {
+            if self.tab().page == Page::Settings && ctx.input(|i| i.key_down(Key::F)) {
+                ctx.memory_mut(|m| m.request_focus(Id::unique("settings-search")));
+                return;
+            }
             if self.tab().page == Page::Settings {
-                self.open(Page::Search(String::new(), Filters::default()), false)
+                self.open(Page::Search(String::new(), Filters::default()), false);
             }
             self.focus = true
         }
-        if key(Modifiers::ALT, Key::ArrowLeft) {
+        if ctx.input(|i| i.pointer.button_clicked(PointerButton::Extra1))
+            || key(Modifiers::ALT, Key::ArrowLeft)
+        {
             self.travel(true)
         }
-        if key(Modifiers::ALT, Key::ArrowRight) {
+        if ctx.input(|i| i.pointer.button_clicked(PointerButton::Extra2))
+            || key(Modifiers::ALT, Key::ArrowRight)
+        {
             self.travel(false)
+        }
+        if self.extra.pip && key(Modifiers::NONE, Key::Escape) {
+            self.toggle_pip();
         }
         if self.full && key(Modifiers::NONE, Key::Escape) {
             self.toggle_full()
         }
         if !ctx.egui_wants_keyboard_input() && matches!(self.tab().page, Page::Watch(_)) {
+            if key(Modifiers::NONE, Key::T) {
+                self.extra.theater = !self.extra.theater;
+            }
+            if key(Modifiers::NONE, Key::P) && !self.full {
+                self.toggle_pip();
+            }
             if key(Modifiers::NONE, Key::M) {
                 self.mute()
             }
@@ -110,10 +132,10 @@ impl App {
                 self.toggle_full()
             }
             if key(Modifiers::NONE, Key::ArrowLeft) {
-                self.seek(self.tab().pos - 5.)
+                self.skip_by(-5.)
             }
             if key(Modifiers::NONE, Key::ArrowRight) {
-                self.seek(self.tab().pos + 5.)
+                self.skip_by(5.)
             }
         }
         let mut paste = None;
@@ -227,6 +249,7 @@ impl App {
                     let mut close = None;
                     let mut switch = None;
                     let mut duplicate = None;
+                    let mut reorder = None;
                     let width = ((ui.available_width() - 48.) / self.tabs.len() as f32 - 5.)
                         .clamp(112., 214.);
                     ScrollArea::horizontal()
@@ -247,13 +270,22 @@ impl App {
                                 let hit = ui.interact(
                                     r.with_max_x(r.right() - 32.),
                                     Id::unique(("tab", t.id)),
-                                    Sense::click(),
+                                    Sense::click_and_drag(),
                                 );
                                 let x = ui.interact(
                                     r.with_min_x(r.right() - 32.),
                                     Id::unique(("close", t.id)),
                                     Sense::click(),
                                 );
+                                if hit.dragged() {
+                                    ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                                    if let Some(pos) = hit.interact_pointer_pos() {
+                                        let dest =
+                                            ((pos.x - start.x) / (width + 4.)).floor() as usize;
+                                        reorder = Some((i, dest.min(self.tabs.len() - 1)));
+                                    }
+                                }
+                                hit.clone().on_hover_text(t.title());
                                 let active = i == self.active;
                                 if active || hit.hovered() || x.hovered() {
                                     ui.painter().rect_filled(
@@ -325,6 +357,14 @@ impl App {
                                 ACCENT,
                             );
                         });
+                    if let Some((a, b)) = reorder
+                        && a != b
+                    {
+                        let active = self.tab().id;
+                        let t = self.tabs.remove(a);
+                        self.tabs.insert(b, t);
+                        self.active = self.tabs.iter().position(|t| t.id == active).unwrap();
+                    }
                     if let Some(page) = duplicate {
                         self.open(page, true)
                     } else if let Some(n) = close {
@@ -457,13 +497,16 @@ impl App {
     // True when an edit replaced the tab's items with a fresh database query.
     fn grid(&mut self, ui: &mut Ui, items: &[Item], list: Option<i64>) -> bool {
         let colors = Palette::for_ui(ui);
-        let gap = 18.;
-        let cols = (((ui.available_width() + gap) / 278.).floor() as usize).clamp(1, 7);
+        let gap = if self.prefs.compact { 12. } else { 18. };
+        let cols = (((ui.available_width() + gap) / if self.prefs.compact { 216. } else { 278. })
+            .floor() as usize)
+            .clamp(1, 7);
         let width = ((ui.available_width() - gap * (cols - 1) as f32) / cols as f32).floor();
         let h = width * 9. / 16.;
         let height = h + 109. + if list.is_some() { 42. } else { 0. };
         let mut open = None;
         let mut edit = None;
+        let mut changed = false;
         for (n, row) in items.chunks(cols).enumerate() {
             let (area, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
@@ -480,14 +523,19 @@ impl App {
                     .interact(r, ui.scope_id().with((n, j, &i.id)), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand);
                 let p = ui.painter();
-                if res.hovered() || res.is_pointer_button_down_on() {
+                let fade = ui.ctx().animate_bool_with_time(
+                    res.id.with("hover"),
+                    res.hovered(),
+                    if self.prefs.reduced { 0. } else { 0.14 },
+                );
+                if fade > 0. || res.is_pointer_button_down_on() {
                     p.rect_filled(
                         r.expand(6.),
                         12,
                         if res.is_pointer_button_down_on() {
                             colors.active
                         } else {
-                            colors.hover
+                            colors.hover.gamma_multiply(fade)
                         },
                     );
                 }
@@ -556,6 +604,7 @@ impl App {
                 }
                 res.context_menu(|ui| {
                     ui.set_min_width(185.);
+                    changed |= self.item_menu(ui, i, list);
                     if ui.button("Open in new tab").clicked() {
                         open = Some((i.page(), true));
                         ui.close()
@@ -615,7 +664,14 @@ impl App {
                 }
             }
         }
+        if changed {
+            return true;
+        }
         if let Some((id, item, dir)) = edit {
+            if dir == 0 {
+                self.remove_playlist(id, &item);
+                return true;
+            }
             self.check(self.db.edit(id, &item, dir));
             self.refresh_local();
             return true;
@@ -666,8 +722,21 @@ impl App {
             if !self.prefs.keywords.is_empty() {
                 ui.add_space(5.);
                 let mut remove = None;
+                ui.label("Select a star to give an interest twice the space.");
                 ui.horizontal_wrapped(|ui| {
                     for (n, keyword) in self.prefs.keywords.iter().enumerate() {
+                        let boosted = self.prefs.boosted.contains(keyword);
+                        if ui
+                            .selectable_label(boosted, if boosted { "★" } else { "☆" })
+                            .on_hover_text(format!("Boost {keyword}"))
+                            .clicked()
+                        {
+                            if boosted {
+                                self.prefs.boosted.retain(|x| x != keyword);
+                            } else {
+                                self.prefs.boosted.push(keyword.clone());
+                            }
+                        }
                         if ui
                             .add(
                                 Button::new(txt(&format!("{keyword}   ×"), 14., colors.body))
@@ -683,10 +752,23 @@ impl App {
                     }
                 });
                 if let Some(n) = remove {
-                    self.prefs.keywords.remove(n);
+                    let k = self.prefs.keywords.remove(n);
+                    self.prefs.boosted.retain(|x| x != &k);
                 }
             }
             ui.add_space(4.);
+            ui.checkbox(&mut self.prefs.hide_shorts, "Hide Shorts");
+            ui.checkbox(
+                &mut self.prefs.hide_watched,
+                "Hide watched videos in discovery and search",
+            );
+            if (!self.prefs.blocked.is_empty() || !self.prefs.ignored.is_empty())
+                && ui.button("Reset hidden recommendations").clicked()
+            {
+                self.prefs.blocked.clear();
+                self.prefs.ignored.clear();
+                self.invalidate_home();
+            }
             let help = concat!(
                 "Home searches YouTube for up to ten keywords at a time. ",
                 "Refresh to rotate them. Keywords also work with history off."
@@ -700,34 +782,55 @@ impl App {
         ui.set_max_width(680.);
         heading(ui, "Settings");
         ui.add_space(14.);
-        self.suggestions(ui);
-        card(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            cap(ui, "APPEARANCE");
-            ui.add_space(6.);
-            ui.horizontal(|ui| {
-                ui.label("Theme");
-                ui.selectable_value(&mut self.prefs.light, false, "Dark");
-                ui.selectable_value(&mut self.prefs.light, true, "Light");
-            });
-            ui.checkbox(&mut self.prefs.solid, "Use a solid background");
-            ui.checkbox(&mut self.prefs.reduced, "Reduce motion");
-            if !self.prefs.solid {
-                ui.label(txt(
-                    match self.backdrop {
-                        Backdrop::Acrylic => "Windows acrylic",
-                        Backdrop::Mica => "Windows Mica",
-                        Backdrop::Solid => "Blur is unavailable on this display.",
-                    },
-                    13.,
-                    colors.muted,
-                ));
-            }
-        });
+        ui.add(
+            TextEdit::singleline(&mut self.extra.filter)
+                .id(Id::unique("settings-search"))
+                .desired_width(f32::INFINITY)
+                .hint_text("Search settings…"),
+        );
         ui.add_space(12.);
-        card(ui).show(ui, |ui| {
+        let q = self.extra.filter.trim().to_lowercase();
+        let show = |s: &str| s.contains(&q);
+        if show(
+            "suggestion keywords lab interests recommendations boost hide shorts watched blocked channels feed",
+        ) {
+            self.suggestions(ui);
+        }
+        if show("appearance theme light dark acrylic motion solid background compact") {
+            card(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                cap(ui, "APPEARANCE");
+                ui.add_space(6.);
+                ui.horizontal(|ui| {
+                    ui.label("Theme");
+                    ui.selectable_value(&mut self.prefs.light, false, "Dark");
+                    ui.selectable_value(&mut self.prefs.light, true, "Light");
+                });
+                ui.checkbox(&mut self.prefs.solid, "Use a solid background");
+                ui.checkbox(&mut self.prefs.reduced, "Reduce motion");
+                ui.checkbox(&mut self.prefs.compact, "Compact video grid");
+                if !self.prefs.solid {
+                    ui.label(txt(
+                        match self.backdrop {
+                            Backdrop::Acrylic => "Windows acrylic",
+                            Backdrop::Mica => "Windows Mica",
+                            Backdrop::Solid => "Blur is unavailable on this display.",
+                        },
+                        13.,
+                        colors.muted,
+                    ));
+                }
+            });
+        }
+        if show(
+            "playback speed ambient theater automatic recovery quality fullscreen client resolver yt-dlp volume prepare",
+        ) {
+            ui.add_space(12.);
+            card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             cap(ui, "PLAYBACK");
+ui.checkbox(&mut self.prefs.ambient,"Ambient light around video");
+ui.horizontal_wrapped(|ui|{ui.label("Speed");for speed in [0.5,0.75,1.,1.25,1.5,1.75,2.]{ui.selectable_value(&mut self.prefs.speed,speed,format!("{speed}×"));}}).response.on_hover_text("Speed changes audio pitch.");
             ui.add_space(6.);
             ui.horizontal_wrapped(|ui| {
                 ui.label("Auto quality limit");
@@ -778,52 +881,107 @@ impl App {
                 });
             });
         });
-        ui.add_space(12.);
-        card(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            cap(ui, "HISTORY & PRIVACY");
-            ui.add_space(6.);
-            ui.checkbox(
-                &mut self.prefs.remember,
-                "Save watch history and resume positions",
-            );
-            ui.checkbox(
-                &mut self.prefs.personalized,
-                "Use my watch history for Home recommendations",
-            );
-            let privacy = concat!(
-                "History stays on this PC. Personalized Home sends up to three ",
-                "recent video IDs to YouTube for related videos."
-            );
-            ui.label(txt(privacy, 13., colors.muted));
-            ui.add_space(6.);
-            if self.confirm_clear {
-                ui.label(
-                    "Clear all history and resume positions? Playlists and subscriptions stay.",
+        }
+        if show("history privacy personalized recommendations watch resume clear") {
+            ui.add_space(12.);
+            card(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                cap(ui, "HISTORY & PRIVACY");
+                ui.add_space(6.);
+                ui.checkbox(
+                    &mut self.prefs.remember,
+                    "Save watch history and resume positions",
                 );
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        self.confirm_clear = false;
-                    }
-                    if ui.button(txt("Clear history", 14., ACCENT)).clicked()
-                        && self.check(self.db.clear_history()).is_some()
-                    {
-                        for tab in &mut self.tabs {
-                            tab.recent.clear();
-                            if tab.page == Page::History {
-                                tab.data.items.clear();
-                            }
+                ui.checkbox(
+                    &mut self.prefs.personalized,
+                    "Use my watch history for Home recommendations",
+                );
+                let privacy = concat!(
+                    "History stays on this PC. Personalized Home sends up to three ",
+                    "recent video IDs to YouTube for related videos."
+                );
+                ui.label(txt(privacy, 13., colors.muted));
+                ui.add_space(6.);
+                if self.confirm_clear {
+                    ui.label(
+                        "Clear all history and resume positions? Playlists and subscriptions stay.",
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.button("Cancel").clicked() {
+                            self.confirm_clear = false;
                         }
-                        self.confirm_clear = false;
-                        self.invalidate_home();
+                        if ui.button(txt("Clear history", 14., ACCENT)).clicked()
+                            && self.check(self.db.clear_history()).is_some()
+                        {
+                            for tab in &mut self.tabs {
+                                tab.recent.clear();
+                                if tab.page == Page::History {
+                                    tab.data.items.clear();
+                                }
+                            }
+                            self.confirm_clear = false;
+                            self.invalidate_home();
+                            self.clear_streams();
+                            self.notify("Watch history cleared");
+                        }
+                    });
+                } else if ui.button("Clear watch history…").clicked() {
+                    self.confirm_clear = true;
+                }
+            });
+        }
+        if show("system updates version github reset cache storage desktop tabs session restore") {
+            ui.add_space(12.);
+            card(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                cap(ui, "SYSTEM");
+                ui.checkbox(&mut self.prefs.restore, "Restore open tabs at startup")
+                    .on_hover_text("Saves pages and searches locally, separately from history.");
+                if !self.prefs.restore {
+                    self.prefs.session.clear();
+                }
+                ui.checkbox(
+                    &mut self.prefs.updates,
+                    "Check GitHub for updates at startup",
+                );
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Check for updates").clicked() {
+                        self.check_updates();
+                    }
+                    ui.label(&self.extra.status);
+                    ui.hyperlink_to(
+                        "Releases",
+                        "https://github.com/Jisakai/Ember/releases/latest",
+                    );
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!(
+                        "Images  {:.1} MB    Playback links  {} KB",
+                        self.texture_bytes() as f32 / 1048576.,
+                        self.db.cache_size() / 1024
+                    ));
+                    if ui.button("Clear cache").clicked() {
+                        self.textures.clear();
                         self.clear_streams();
-                        self.notify("Watch history cleared");
+                        self.notify("Cache cleared");
                     }
                 });
-            } else if ui.button("Clear watch history…").clicked() {
-                self.confirm_clear = true;
-            }
-        });
+                if self.extra.reset {
+                    ui.horizontal(|ui| {
+                        if ui.button("Reset preferences").clicked() {
+                            self.prefs = Default::default();
+                            self.extra.reset = false;
+                            self.keyword_draft.clear();
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.extra.reset = false;
+                        }
+                    });
+                } else if ui.button("Restore defaults…").clicked() {
+                    self.extra.reset = true;
+                }
+            });
+        }
         ui.add_space(14.);
         ui.horizontal_wrapped(|ui| {
             ui.label(txt(
@@ -937,6 +1095,10 @@ impl App {
             return;
         }
         if page == Page::Home {
+            if ui.button("Refresh recommendations").clicked() {
+                self.load(Page::Home);
+                return;
+            }
             let recent = self.tab().recent.clone();
             if !recent.is_empty() {
                 heading(ui, "Continue watching");
@@ -1047,7 +1209,23 @@ impl App {
             return;
         }
         if self.tab().busy {
-            ui.spinner();
+            let w = (ui.available_width() - 32.) / 3.;
+            for _ in 0..2 {
+                ui.horizontal(|ui| {
+                    for _ in 0..3 {
+                        ui.vertical(|ui| {
+                            let (r, _) = ui.allocate_exact_size(vec2(w, w * 0.56), Sense::hover());
+                            ui.painter().rect_filled(r, 9, colors.tile);
+                            for f in [0.8, 0.5] {
+                                let (r, _) =
+                                    ui.allocate_exact_size(vec2(w * f, 10.), Sense::hover());
+                                ui.painter().rect_filled(r, 4, colors.active_line);
+                            }
+                        });
+                    }
+                });
+                ui.add_space(16.);
+            }
             return;
         }
         if self.tab().data.items.is_empty() && self.tab().data.error.is_empty() {
@@ -1073,7 +1251,12 @@ impl App {
         // Borrowing the entire feed through self while painting would require
         // cloning every string on every frame. Return it to the originating tab.
         let id = self.tab().id;
-        let items = std::mem::take(&mut self.current().data.items);
+        let mut items = std::mem::take(&mut self.current().data.items);
+        if matches!(self.tab().page, Page::Home | Page::Watch(_)) {
+            items.retain(|i| {
+                !self.prefs.ignored.contains(&i.id) && !self.prefs.blocked.contains(&i.owner)
+            });
+        }
         if self.grid(ui, &items, list) {
             return;
         }
@@ -1084,7 +1267,21 @@ impl App {
         }
     }
 
+    // Coalesce keyboard repeat and rapid skip clicks. Timeline release stays immediate.
+    fn skip_by(&mut self, delta: f64) {
+        if self.tab().data.streams.is_none() {
+            return;
+        }
+        self.current().pos =
+            (self.tab().pos + delta).clamp(0., (self.tab().data.duration - 0.25).max(0.));
+        self.player = None;
+        self.waiting_for_frame = true;
+        let delay = Duration::from_millis(95);
+        self.extra.skip_deadline = Some(Instant::now() + delay);
+        self.ctx.request_repaint_after(delay);
+    }
     fn seek(&mut self, t: f64) {
+        self.extra.skip_deadline = None;
         if self.tab().data.streams.is_none() {
             return;
         }
@@ -1108,9 +1305,30 @@ impl App {
         }
     }
     fn watch(&mut self, ui: &mut Ui) {
+        if self.extra.pip {
+            heading(ui, self.tab().title());
+            ui.horizontal(|ui| {
+                if ui.button("Return to player    P").clicked() {
+                    self.toggle_pip();
+                }
+                if ui
+                    .button(if self.tab().paused { "Play" } else { "Pause" })
+                    .clicked()
+                {
+                    self.play_pause();
+                }
+                ui.label(time(self.tab().pos));
+            });
+            ui.add_space(16.);
+            if !self.tab().data.items.is_empty() {
+                heading(ui, "Up next");
+                self.results_grid(ui, None);
+            }
+            return;
+        }
         let w = ui.available_width();
         let id = self.tab().id;
-        if !self.full && w >= 960. {
+        if !self.full && !self.extra.pip && !self.extra.theater && w >= 960. {
             let side = (w * 0.27).clamp(280., 370.);
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
@@ -1129,7 +1347,11 @@ impl App {
             });
         } else {
             self.video(ui);
-            if !self.full && self.tab().id == id && !self.tab().data.items.is_empty() {
+            if !self.full
+                && !self.extra.pip
+                && self.tab().id == id
+                && !self.tab().data.items.is_empty()
+            {
                 ui.add_space(22.);
                 heading(ui, "Up next");
                 ui.add_space(14.);
@@ -1140,12 +1362,36 @@ impl App {
     fn video(&mut self, ui: &mut Ui) {
         let colors = Palette::for_ui(ui);
         let w = ui.available_width();
-        let h = if self.full {
+        let h = if self.full || self.extra.pip {
             ui.available_height().max(120.)
         } else {
-            (w * 9. / 16.).min((self.ctx.content_rect().height() - 300.).max(200.))
+            (w * 9. / 16.).min(
+                (self.ctx.content_rect().height() - if self.extra.theater { 205. } else { 300. })
+                    .max(200.),
+            )
         };
-        let (r, res) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+        let (r, res) = ui.allocate_exact_size(vec2(w, h), Sense::click_and_drag());
+        if self.extra.pip && res.drag_started() {
+            self.ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+        if res.hovered() {
+            let dy = ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.y));
+            if dy != 0. {
+                self.prefs.volume = (self.prefs.volume + dy / 600.).clamp(0., 1.);
+            }
+        }
+        if self.prefs.ambient
+            && !self.full
+            && !self.extra.pip
+            && let Some(tex) = &self.extra.ambient
+        {
+            for n in 1..=6 {
+                Image::from_texture(tex)
+                    .tint(Color32::from_white_alpha(10))
+                    .corner_radius(16)
+                    .paint_at(ui, r.expand(n as f32 * 3.));
+            }
+        }
         ui.painter()
             .rect_filled(r, if self.full { 0 } else { 10 }, Color32::BLACK);
         if let Some(t) = &self.frame {
@@ -1212,6 +1458,29 @@ impl App {
                 self.play_pause();
                 ui.close()
             }
+            if ui.button("Copy link at current time").clicked() {
+                ui.ctx().copy_text(format!(
+                    "{}&t={}s",
+                    self.tab().page.url(),
+                    self.tab().pos as u64
+                ));
+                ui.close();
+            }
+            if !self.full
+                && ui
+                    .button(if self.extra.pip {
+                        "Exit picture in picture"
+                    } else {
+                        "Picture in picture    P"
+                    })
+                    .clicked()
+            {
+                self.toggle_pip();
+                ui.close();
+            }
+            if let Some(i) = self.tab().data.video.clone() {
+                self.item_menu(ui, &i, None);
+            }
             if ui.button("Copy video link").clicked() {
                 ui.ctx().copy_text(self.tab().page.url());
                 ui.close()
@@ -1228,11 +1497,15 @@ impl App {
                 ui.close()
             }
         });
-        if res.clicked() {
-            self.play_pause()
+        if res.double_clicked() {
+            self.extra.click = None;
+            self.toggle_full();
+        } else if res.clicked() {
+            self.extra.click = Some(Instant::now());
+            self.ctx.request_repaint_after(Duration::from_millis(265));
         }
         self.controls(ui, r);
-        if self.full {
+        if self.full || self.extra.pip {
             return;
         }
         ui.add_space(15.);
@@ -1350,7 +1623,7 @@ impl eframe::App for App {
     fn clear_color(&self, _: &Visuals) -> [f32; 4] {
         if self.prefs.solid || self.backdrop == Backdrop::Solid {
             if self.prefs.light {
-                return Rgba::from(Color32::from_rgb(239, 242, 247)).to_array();
+                return Rgba::from(Color32::from_rgb(199, 205, 213)).to_array();
             }
             Rgba::from(Color32::from_rgb(28, 32, 38)).to_array()
         } else {
@@ -1366,20 +1639,56 @@ impl App {
         let colors = Palette::for_ui(ui);
         let prev = self.prefs.clone();
         self.drain();
+        self.extras();
+        if self.extra.undo.is_some()
+            && self
+                .notice
+                .as_ref()
+                .is_none_or(|(start, _)| start.elapsed().as_secs() >= 5)
+        {
+            self.extra.undo = None;
+        }
         self.shortcuts();
         if !self.full {
             self.ctx.input(|i| {
                 let v = i.viewport();
                 if let Some(max) = v.maximized {
                     self.prefs.maximized = max;
+                    if max
+                        && let Some(r) = v.outer_rect
+                        && r.width() > 200.
+                        && r.height() > 200.
+                    {
+                        self.prefs.origin = Some([r.min.x + 24., r.min.y + 24.]);
+                    }
                     if !max
                         && let Some(r) = v.inner_rect
                         && r.width() >= 820.
                     {
+                        self.prefs.origin = v.outer_rect.map(|r| [r.min.x, r.min.y]);
                         self.prefs.size = [r.width(), r.height()]
                     }
                 }
             });
+            if !self.extra.queue.is_empty() {
+                Panel::bottom("queue").show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button(format!("Play next  ·  {}", self.extra.queue.len()))
+                            .clicked()
+                            && let Some(item) = self.extra.queue.pop_front()
+                        {
+                            self.open(item.page(), false);
+                        }
+                        if ui.button("Clear queue").clicked() {
+                            self.extra.queue.clear();
+                        }
+                        if let Some(item) = self.extra.queue.front() {
+                            ui.add(Label::new(&item.title).truncate());
+                        }
+                    });
+                });
+            }
             self.navigation(ui);
             self.chrome(ui);
         }
@@ -1421,8 +1730,12 @@ impl App {
                             });
                     });
             });
+        if self.extra.pip {
+            self.floating_video();
+        }
+        let mut undo = false;
         if let Some((start, text)) = &self.notice
-            && start.elapsed().as_secs_f32() < 2.5
+            && start.elapsed().as_secs_f32() < 5.
         {
             Area::new(Id::unique("toast"))
                 .anchor(Align2::CENTER_BOTTOM, [0., -26.])
@@ -1434,13 +1747,41 @@ impl App {
                         .stroke(Stroke::new(1., colors.line))
                         .corner_radius(12)
                         .show(ui, |ui| {
-                            ui.label(text);
+                            ui.horizontal(|ui| {
+                                ui.label(text);
+                                if self.extra.undo.is_some() {
+                                    undo = ui.button("Undo").clicked();
+                                }
+                            });
                         });
                 });
             self.ctx
-                .request_repaint_after(Duration::from_millis(2500).saturating_sub(start.elapsed()))
+                .request_repaint_after(Duration::from_millis(5000).saturating_sub(start.elapsed()))
         }
-        if prev.keywords != self.prefs.keywords || prev.personalized != self.prefs.personalized {
+        if undo && let Some(u) = self.extra.undo.take() {
+            if let crate::store::Undo::History(id, ..) = &u {
+                for t in &mut self.tabs {
+                    if t.page == Page::Watch(id.clone()) {
+                        t.suppress_record = false;
+                    }
+                }
+            }
+            let result = self.db.undo(u, &mut self.prefs);
+            if self.check(result).is_some() {
+                self.notice = None;
+                self.invalidate_home();
+                self.refresh_local();
+                if matches!(self.tab().page, Page::Watch(_)) {
+                    self.more_related();
+                }
+            }
+        }
+        if prev.hide_shorts != self.prefs.hide_shorts
+            || prev.hide_watched != self.prefs.hide_watched
+            || prev.boosted != self.prefs.boosted
+            || prev.keywords != self.prefs.keywords
+            || prev.personalized != self.prefs.personalized
+        {
             self.invalidate_home();
         }
         if (prev.fallback && !self.prefs.fallback) || (prev.remember && !self.prefs.remember) {
@@ -1837,9 +2178,40 @@ mod tests {
                 assert!(!ctx.tessellate(out.shapes, out.pixels_per_point).is_empty());
             }
         }
+        // A burst of jumps should leave a single pending decoder restart.
+        app.current().data.streams = Some(api::Streams {
+            video: String::new(),
+            audio: None,
+            quality: "test".into(),
+            height: 720,
+            choices: Default::default(),
+        });
+        app.current().data.duration = 600.;
+        app.current().pos = 20.;
+        app.skip_by(10.);
+        app.skip_by(10.);
+        app.skip_by(-5.);
+        assert_eq!(app.tab().pos, 35.);
+        assert!(app.player.is_none() && app.extra.skip_deadline.is_some());
+        app.extra.skip_deadline = None;
+        app.current().data.streams = None;
+        app.toggle_pip();
+        assert!(app.extra.pip);
+        app.toggle_pip();
+        let active = app.active;
+        app.background(Page::History);
+        assert_eq!(app.active, active);
+        assert!(app.tabs.last().unwrap().deferred);
+        app.close(app.tabs.len() - 1);
+        assert_eq!(app.extra.closed.back(), Some(&Page::History));
         // Exercise a real secondary click on the first result, including the
         // popup's initial sizing pass.
-        app.current().page = Page::Home;
+        app.current().page = Page::History;
+        app.current().data.items = vec![Item {
+            id: "test".into(),
+            title: "History menu".into(),
+            ..Default::default()
+        }];
         let pos = pos2(320., 230.);
         let mut input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 800.))),
@@ -1864,6 +2236,11 @@ mod tests {
             menu.shapes
                 .iter()
                 .any(|s| matches!(&s.shape,Shape::Text(t) if t.galley.text()=="Open in new tab"))
+        );
+        assert!(
+            menu.shapes.iter().any(
+                |s| matches!(&s.shape,Shape::Text(t) if t.galley.text()=="Remove from history")
+            )
         );
         drop(app);
         for name in ["library.sqlite3", "settings.json"] {

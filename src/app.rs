@@ -15,6 +15,8 @@ use std::{
 
 #[derive(Default)]
 pub struct Tab {
+    pub deferred: bool,
+    pub suppress_record: bool,
     pub id: u64,
     pub page: Page,
     pub past: Vec<Page>,
@@ -105,6 +107,7 @@ fn resolve_slot(slot: &StreamSlot, id: &str, cap: u32, retry: bool) -> Result<ap
     Ok(streams)
 }
 pub struct App {
+    pub extra: crate::polish::Extra,
     resolved: VecDeque<(String, Instant, StreamSlot)>,
     pub ctx: Context,
     pub db: Store,
@@ -118,7 +121,7 @@ pub struct App {
     images: Sender<Bitmap>,
     results: Receiver<Bitmap>,
     pending: HashSet<(u64, String)>,
-    textures: VecDeque<(u64, String, Option<TextureHandle>)>,
+    pub(crate) textures: VecDeque<(u64, String, Option<TextureHandle>)>,
     pub player: Option<Player>,
     pub frame: Option<TextureHandle>,
     pub waiting_for_frame: bool,
@@ -146,6 +149,7 @@ impl App {
         let (images, results) = mpsc::channel();
         let width = if prefs.sidebar { 232. } else { 0. };
         let mut a = Self {
+            extra: Default::default(),
             resolved: Default::default(),
             ctx,
             db,
@@ -194,6 +198,7 @@ impl App {
         &mut self.tabs[self.active]
     }
     pub fn notify(&mut self, msg: impl Into<String>) {
+        self.extra.undo = None;
         self.notice = Some((Instant::now(), msg.into()));
         self.ctx.request_repaint()
     }
@@ -257,7 +262,7 @@ impl App {
                 h.min(limit)
             } else {
                 // Libraries created by earlier releases don't have a recovery hint.
-                let Ok(d) = api::watch(&id, limit, &client, None) else {
+                let Ok(d) = api::watch(&id, limit, &client, None, true) else {
                     return;
                 };
                 let Some(stream) = d.streams else { return };
@@ -274,6 +279,7 @@ impl App {
     pub fn record(&mut self) {
         let t = self.tab();
         if self.prefs.remember
+            && !t.suppress_record
             && let Some(i) = &t.data.video
             && t.pos > 0.
         {
@@ -302,7 +308,18 @@ impl App {
         }
         self.last_save = Instant::now();
     }
+    pub fn more_related(&mut self) {
+        if let Page::Watch(id) = self.tab().page.clone() {
+            self.request(Job::Related, move || api::related(&id));
+        }
+    }
     pub fn stop(&mut self) {
+        if self.extra.pip {
+            self.toggle_pip();
+        }
+        self.extra.click = None;
+        self.extra.skip_deadline = None;
+        self.extra.ambient = None;
         self.record();
         self.player = None;
         self.frame = None;
@@ -316,6 +333,10 @@ impl App {
         self.current().paused = true;
     }
     pub fn toggle_full(&mut self) {
+        if self.extra.pip {
+            self.toggle_pip();
+            return;
+        }
         self.full = !self.full;
         if self.prefs.borderless_video {
             self.ctx
@@ -350,6 +371,7 @@ impl App {
         }
     }
     pub fn start(&mut self) {
+        self.extra.skip_deadline = None;
         self.waiting_for_frame = self.tab().data.streams.is_some();
         let t = self.tab();
         if let Some(streams) = &t.data.streams {
@@ -370,10 +392,28 @@ impl App {
         }
         self.stop();
         self.active = n;
+        if self.tab().deferred {
+            self.load(self.tab().page.clone());
+            return;
+        }
         self.url_text = self.tab().page.url();
         self.refresh_local();
     }
+    pub fn background(&mut self, p: Page) {
+        self.serial += 1;
+        self.tabs.push(Tab {
+            id: self.serial,
+            page: p,
+            deferred: true,
+            ..Default::default()
+        });
+    }
     pub fn close(&mut self, n: usize) {
+        self.extra.closed.push_back(self.tabs[n].page.clone());
+        if self.extra.closed.len() > 16 {
+            self.extra.closed.pop_front();
+        }
+
         let id = self.tabs[n].id;
         self.textures.retain(|x| x.0 != id);
         if self.tabs.len() == 1 {
@@ -388,6 +428,10 @@ impl App {
         self.tabs.remove(n);
         if n < self.active || self.active == self.tabs.len() {
             self.active -= 1
+        }
+        if self.tab().deferred {
+            self.load(self.tab().page.clone());
+            return;
         }
         self.url_text = self.tab().page.url();
         self.refresh_local()
@@ -502,7 +546,8 @@ impl App {
                 self.request(Job::Page, move || {
                     let cached = cached
                         .or_else(|| crate::resume::open(&id, sealed.as_deref()?, prefs.quality));
-                    let mut data = api::watch(&id, prefs.quality, &prefs.client, cached)?;
+                    let mut data =
+                        api::watch(&id, prefs.quality, &prefs.client, cached, prefs.hide_shorts)?;
                     if data.video.is_some()
                         && data.streams.is_none()
                         && let Some(slot) = slot
@@ -526,13 +571,17 @@ impl App {
                     let (pos, height) = self.db.resume_point(&id);
                     self.prepare_resume(id, pos, height);
                 }
-                let profile = if self.prefs.personalized {
+                let mut profile = if self.prefs.personalized {
                     self.check(self.db.profile()).unwrap_or_default()
                 } else {
                     Default::default()
                 };
+                if !self.prefs.hide_watched {
+                    profile.watched.clear();
+                }
+                profile.boosted = self.prefs.boosted.clone();
                 let topics = self.prefs.topics(self.topic_offset);
-                self.topic_offset = self.topic_offset.wrapping_add(topics.len());
+                self.topic_offset = self.topic_offset.wrapping_add(1);
                 self.request(Job::Page, move || api::home(profile, topics))
             }
             Page::Search(ref q, _) if q.is_empty() => {
@@ -603,6 +652,17 @@ impl App {
     }
 
     pub fn drain(&mut self) {
+        if let Some(due) = self.extra.skip_deadline {
+            if due <= Instant::now() {
+                self.extra.skip_deadline = None;
+                if !self.tab().busy {
+                    self.start_seek();
+                }
+            } else {
+                self.ctx
+                    .request_repaint_after(due.saturating_duration_since(Instant::now()));
+            }
+        }
         while let Ok((id, kind, result)) = self.rx.try_recv() {
             let Some(n) = self.tabs.iter().position(|t| t.id == id) else {
                 continue;
@@ -663,6 +723,21 @@ impl App {
                     continue;
                 }
             };
+            if matches!(t.page, Page::Home | Page::Watch(_)) {
+                d.items.retain(|i| {
+                    !self.prefs.ignored.contains(&i.id) && !self.prefs.blocked.contains(&i.owner)
+                });
+            }
+            if matches!(
+                t.page,
+                Page::Home | Page::Watch(_) | Page::Search(..) | Page::Channel(..)
+            ) && self.prefs.hide_watched
+            {
+                d.items.retain(|i| !self.db.watched(&i.id));
+            }
+            if self.prefs.hide_shorts {
+                d.items.retain(|i| !i.short);
+            }
             match kind {
                 Job::RangeCheck => unreachable!(),
                 Job::Resolver => {
@@ -729,7 +804,9 @@ impl App {
                 self.textures.remove(old);
             }
             self.textures.push_back((id, url, tex));
-            if self.textures.len() > 32 {
+            while self.textures.len() > 48
+                || (self.textures.len() > 12 && self.texture_bytes() > 24 * 1024 * 1024)
+            {
                 self.textures.pop_front();
             }
         }
@@ -737,7 +814,6 @@ impl App {
             && self.player.is_some()
             && !self.tab().checked_range
             && !self.tab().paused
-            && self.tab().pos >= 0.25
             && self.tab().data.duration > 60.
             && let Some(s) = self
                 .tab()
@@ -771,11 +847,33 @@ impl App {
             self.prepare_recovery();
         }
         if let Some(player) = &self.player {
-            let (pos, len, im, err, done) = player.poll(self.tab().paused, self.prefs.volume);
+            let (pos, len, im, err, done) =
+                player.poll_speed(self.tab().paused, self.prefs.volume, self.prefs.speed);
             self.current().pos = pos;
             self.current().data.duration = len;
             if let Some(im) = im {
                 self.waiting_for_frame = false;
+                if self.prefs.ambient
+                    && !self.full
+                    && (self.extra.ambient.is_none() || (pos - self.extra.ambient_time).abs() > 0.5)
+                {
+                    let mut pixels = Vec::new();
+                    for y in 0..3 {
+                        for x in 0..5 {
+                            pixels.push(
+                                im.pixels()[((2 * y + 1) * im.resolution()[1] / 6)
+                                    * im.resolution()[0]
+                                    + (2 * x + 1) * im.resolution()[0] / 10],
+                            );
+                        }
+                    }
+                    self.extra.ambient = Some(self.ctx.load_texture(
+                        "ambient",
+                        ColorImage::new([5, 3], pixels),
+                        TextureOptions::LINEAR,
+                    ));
+                    self.extra.ambient_time = pos;
+                }
                 if let Some(tex) = &mut self.frame
                     && tex.resolution() == im.resolution()
                 {
@@ -826,11 +924,21 @@ impl App {
                 self.player = None;
                 self.current().paused = true;
                 self.current().pos = len;
-                self.record()
+                self.record();
+                if let Some(i) = self.extra.queue.pop_front() {
+                    self.open(i.page(), false)
+                }
             } else if !self.tab().paused && self.last_save.elapsed().as_secs() >= 5 {
                 self.record()
             }
         }
+    }
+    pub fn texture_bytes(&self) -> usize {
+        self.textures
+            .iter()
+            .filter_map(|x| x.2.as_ref())
+            .map(|t| t.byte_size())
+            .sum()
     }
     pub fn thumb(&mut self, url: &str) -> Option<TextureHandle> {
         if url.is_empty() {
@@ -868,6 +976,18 @@ impl App {
 impl Drop for App {
     fn drop(&mut self) {
         self.record();
+        self.prefs.session.clear();
+        if self.prefs.restore {
+            self.prefs.session.push(self.tab().page.clone());
+            self.prefs.session.extend(
+                self.tabs
+                    .iter()
+                    .enumerate()
+                    .filter(|(n, _)| *n != self.active)
+                    .map(|(_, t)| t.page.clone())
+                    .take(31),
+            );
+        }
         let _ = self.db.save(&self.prefs);
     }
 }

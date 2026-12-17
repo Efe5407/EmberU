@@ -123,7 +123,7 @@ impl App {
         }
     }
     fn controls(&mut self, ui: &mut Ui, video: Rect) {
-        let full = self.full;
+        let full = self.full || self.extra.pip;
         let panel = if full {
             video.with_min_y(video.bottom() - 62.)
         } else {
@@ -213,6 +213,14 @@ impl App {
                 if end > bar.left() {
                     p.rect_filled(track.with_max_x(end), 3, ACCENT);
                 }
+                let chapters = crate::polish::chapters(&self.tab().data.description, len);
+                for (t, _) in &chapters {
+                    let x = bar.left() + w * (*t / len) as f32;
+                    p.line_segment(
+                        [pos2(x, track.top() - 1.), pos2(x, track.bottom() + 1.)],
+                        Stroke::new(2., Color32::BLACK),
+                    );
+                }
                 p.circle_filled(
                     pos2(end, bar.center().y),
                     if hot { 7. } else { 4. },
@@ -224,6 +232,17 @@ impl App {
                 {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     let seconds = at(pt.x);
+                    if let Some((_, name)) = chapters.iter().rev().find(|(t, _)| *t <= seconds) {
+                        let rr = Rect::from_center_size(
+                            pos2(
+                                pt.x.clamp(bar.left() + 125., bar.right() - 125.),
+                                bar.top() - 156.,
+                            ),
+                            vec2(246., 26.),
+                        );
+                        p.rect_filled(rr, 6, Color32::from_black_alpha(230));
+                        elide(ui, rr.shrink(4.), name, med(13.), WHITE);
+                    }
                     let tile = self.tab().data.storyboard.as_ref().map(|b| b.tile(seconds));
                     let center = pos2(
                         pt.x.clamp(bar.left() + 96., bar.right() - 96.),
@@ -274,10 +293,10 @@ impl App {
                         self.play_pause()
                     }
                     if transport_button(ui, "back", "Back 10 seconds") {
-                        self.seek(self.tab().pos - 10.)
+                        self.skip_by(-10.)
                     }
                     if transport_button(ui, "forward", "Forward 10 seconds") {
-                        self.seek(self.tab().pos + 10.)
+                        self.skip_by(10.)
                     }
                     ui.add_space(8.);
                     ui.label(txt(&time(pos), 14., WHITE));
@@ -295,6 +314,61 @@ impl App {
                             self.toggle_full()
                         }
                         ui.add_space(9.);
+                        if w > 530. {
+                            ui.menu_button(txt("•••", 15., WHITE), |ui| {
+                                if !full {
+                                    if ui
+                                        .button(if self.extra.theater {
+                                            "Standard view    T"
+                                        } else {
+                                            "Theater mode    T"
+                                        })
+                                        .clicked()
+                                    {
+                                        self.extra.theater = !self.extra.theater;
+                                        ui.close();
+                                    }
+                                    if ui.button("Picture in picture    P").clicked() {
+                                        self.toggle_pip();
+                                        ui.close();
+                                    }
+                                }
+                                ui.menu_button(format!("Speed   {}×", self.prefs.speed), |ui| {
+                                    for speed in [0.5, 0.75, 1., 1.25, 1.5, 1.75, 2.] {
+                                        if ui
+                                            .selectable_value(
+                                                &mut self.prefs.speed,
+                                                speed,
+                                                format!("{speed}×"),
+                                            )
+                                            .clicked()
+                                        {
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                                if !chapters.is_empty() {
+                                    ui.menu_button("Chapters", |ui| {
+                                        ScrollArea::vertical().max_height(250.).show(ui, |ui| {
+                                            for (at, name) in &chapters {
+                                                if ui
+                                                    .button(format!("{}   {name}", time(*at)))
+                                                    .clicked()
+                                                {
+                                                    self.seek(*at);
+                                                    ui.close();
+                                                }
+                                            }
+                                        });
+                                    });
+                                }
+                            })
+                            .response
+                            .on_hover_text("Playback options");
+                        }
+                        if w < 485. {
+                            return;
+                        }
                         if let Some(s) = &self.tab().data.streams {
                             let choices = s.choices.clone();
                             let height = s.height;
@@ -335,6 +409,9 @@ impl App {
                                 self.set_quality(next)
                             }
                             ui.add_space(8.);
+                        }
+                        if w < 620. {
+                            return;
                         }
                         let (r, response) = ui.allocate_exact_size(
                             vec2(if w > 590. { 100. } else { 64. }, 32.),

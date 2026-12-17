@@ -16,6 +16,8 @@ use std::{
 
 struct State {
     video_horizon: f64,
+    speed: f64,
+    phase: f64,
     samples: VecDeque<(f32, f32)>,
     clock: f64,
     volume: f32,
@@ -64,6 +66,8 @@ impl Player {
             ctx: ctx.clone(),
             state: Mutex::new(State {
                 video_horizon: position,
+                speed: 1.,
+                phase: 0.,
                 samples: VecDeque::with_capacity(8192),
                 clock: position,
                 volume,
@@ -97,14 +101,24 @@ impl Player {
     pub fn read_failed(&self) -> bool {
         self.0.read_failed.load(Relaxed)
     }
+    #[cfg(test)]
     pub fn poll(
         &self,
         paused: bool,
         volume: f32,
     ) -> (f64, f64, Option<ColorImage>, Option<String>, bool) {
+        self.poll_speed(paused, volume, 1.)
+    }
+    pub fn poll_speed(
+        &self,
+        paused: bool,
+        volume: f32,
+        speed: f64,
+    ) -> (f64, f64, Option<ColorImage>, Option<String>, bool) {
         let mut st = self.0.state.lock().unwrap();
         st.paused = paused;
         st.volume = volume;
+        st.speed = speed.clamp(0.5, 2.);
         (
             st.clock,
             st.duration,
@@ -278,12 +292,19 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64, resolved: bool) -
                     return;
                 }
                 for pair in data.as_chunks_mut::<2>().0 {
-                    let Some((l, r)) = st.samples.pop_front() else {
+                    let Some(&(l, r)) = st.samples.front() else {
                         break;
                     };
-                    pair[0] = l * st.volume;
-                    pair[1] = r * st.volume;
-                    st.clock += 1. / rate as f64;
+                    let (a, b) = st.samples.get(1).copied().unwrap_or((l, r));
+                    pair[0] = (l + (a - l) * st.phase as f32) * st.volume;
+                    pair[1] = (r + (b - r) * st.phase as f32) * st.volume;
+                    let speed = st.speed;
+                    st.phase += speed;
+                    while st.phase >= 1. {
+                        st.samples.pop_front();
+                        st.phase -= 1.;
+                    }
+                    st.clock += speed / rate as f64;
                 }
                 drop(st);
                 shared.clock_tick.notify_one();
@@ -484,7 +505,7 @@ mod tests {
     #[test]
     #[ignore = "uses YouTube and the default WASAPI device at zero volume"]
     fn live_playback() -> Result<()> {
-        let data = crate::api::watch("aqz-KE-bpKQ", 720, "Auto", None)?;
+        let data = crate::api::watch("aqz-KE-bpKQ", 720, "Auto", None, true)?;
         let mut streams = data.streams.context(data.error)?;
         let ctx = egui::Context::default();
         for pos in [0., 42.] {

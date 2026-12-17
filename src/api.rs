@@ -343,10 +343,28 @@ fn collect(v: &V, out: &mut Data, seen: &mut HashSet<String>) {
                     "continuationItemRenderer" => {
                         out.more = s(&get(x, "continuationCommand")["token"])
                     }
+                    "reelShelfRenderer" => collect(&x["items"], out, seen),
+                    "shortsLockupViewModel" | "reelItemRenderer" => {
+                        let id = s(get(x, "videoId"));
+                        let title = label(&x["overlayMetadata"]["primaryText"]);
+                        let title = if title.is_empty() {
+                            label(&x["headline"])
+                        } else {
+                            title
+                        };
+                        if id.len() == 11 && !title.is_empty() && seen.insert(id.clone()) {
+                            out.items.push(Item {
+                                thumb: format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"),
+                                id,
+                                title,
+                                short: true,
+                                duration: "Short".into(),
+                                ..Default::default()
+                            });
+                        }
+                    }
                     "adSlotRenderer"
                     | "promotedSparklesWebRenderer"
-                    | "reelShelfRenderer"
-                    | "shortsLockupViewModel"
                     | "shelfRenderer"
                     | "richShelfRenderer"
                     | "promotedVideoRenderer" => (),
@@ -708,7 +726,13 @@ fn resolve_with(id: &str, cap: u32, extractor: &str) -> Result<Streams> {
         quality: "yt-dlp".into(),
     })
 }
-pub fn watch(id: &str, cap: u32, client: &str, cached: Option<Streams>) -> Result<Data> {
+pub fn watch(
+    id: &str,
+    cap: u32,
+    client: &str,
+    cached: Option<Streams>,
+    hide_shorts: bool,
+) -> Result<Data> {
     let mut d = Data::default();
     let mut checked_short = false;
     let first = if client == "Auto" {
@@ -734,8 +758,8 @@ pub fn watch(id: &str, cap: u32, client: &str, cached: Option<Streams>) -> Resul
         ensure!(
             !excluded(v)
                 && find(&r["microformat"], "liveBroadcastDetails").is_none()
-                && v["isShort"] != true,
-            "Live videos and Shorts are unsupported"
+                && (!hide_shorts || v["isShort"] != true),
+            "Live videos are unavailable. Check Hide Shorts in Settings for short videos."
         );
         if v["title"].is_string() {
             d.duration = s(&v["lengthSeconds"]).parse().unwrap_or_default();
@@ -747,7 +771,7 @@ pub fn watch(id: &str, cap: u32, client: &str, cached: Option<Streams>) -> Resul
             }
             // A pasted watch URL can still point to a Short. The dedicated
             // Shorts route redirects normal videos back to the watch page.
-            if !checked_short && d.duration <= 180.0 {
+            if hide_shorts && !checked_short && d.duration <= 180.0 {
                 checked_short = true;
                 if let Ok(response) = HTTP
                     .head(format!("https://www.youtube.com/shorts/{id}"))
@@ -756,7 +780,10 @@ pub fn watch(id: &str, cap: u32, client: &str, cached: Option<Streams>) -> Resul
                     .build()
                     .call()
                 {
-                    ensure!(!response.status().is_success(), "Shorts are unsupported");
+                    ensure!(
+                        !response.status().is_success(),
+                        "Shorts are hidden. Turn off Hide Shorts in Settings."
+                    );
                 }
             }
             d.title = s(&v["title"]);
@@ -836,7 +863,7 @@ mod tests {
         let image = thumbnail(&d.items[0].thumb)?;
         assert!(image.resolution()[0] <= 320);
         let id = "aqz-KE-bpKQ";
-        let d = watch(id, 720, "Auto", None)?;
+        let d = watch(id, 720, "Auto", None, true)?;
         println!("{} {:?}", d.title, d.streams.as_ref().map(|x| &x.quality));
         ensure!(d.streams.is_some(), "{}", d.error);
         let board = d.storyboard.as_ref().context("missing storyboard")?;
@@ -941,7 +968,8 @@ pub fn home(profile: crate::store::Profile, topics: Vec<String>) -> Result<Data>
     let mut entries: Vec<_> = ranked.into_values().collect();
     entries.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.id.cmp(&b.1.id)));
     pools[0] = entries.into_iter().map(|x| x.1).collect();
-    let items = mix(pools, &profile);
+    let weights: Vec<_> = topics.iter().map(|q| profile.boosted.contains(q)).collect();
+    let items = mix_weighted(pools, &profile, &weights);
     if items.is_empty() {
         return feed(&Page::Home, "");
     }
@@ -957,33 +985,47 @@ pub fn home(profile: crate::store::Profile, topics: Vec<String>) -> Result<Data>
     })
 }
 
+#[cfg(test)]
 fn mix<const N: usize>(pools: [Vec<Item>; N], profile: &crate::store::Profile) -> Vec<Item> {
+    mix_weighted(pools, profile, &[])
+}
+fn mix_weighted<const N: usize>(
+    pools: [Vec<Item>; N],
+    profile: &crate::store::Profile,
+    weights: &[bool],
+) -> Vec<Item> {
     let mut sources = pools.map(Vec::into_iter);
     let mut seen = HashSet::new();
     let mut counts = std::collections::HashMap::<String, usize>::new();
     let mut results = Vec::new();
     loop {
         let before = results.len();
-        for source in &mut sources {
-            for item in source.by_ref() {
-                if item.is_channel
-                    || profile.watched.contains_key(&item.id)
-                    || !seen.insert(item.id.clone())
-                {
-                    continue;
-                }
-                if !item.channel.is_empty() {
-                    let count = counts.entry(item.channel.clone()).or_default();
-                    if *count >= 2 {
+        for (n, source) in sources.iter_mut().enumerate() {
+            for _ in 0..if n > 0 && weights.get(n - 1) == Some(&true) {
+                2
+            } else {
+                1
+            } {
+                for item in source.by_ref() {
+                    if item.is_channel
+                        || profile.watched.contains_key(&item.id)
+                        || !seen.insert(item.id.clone())
+                    {
                         continue;
                     }
-                    *count += 1;
+                    if !item.channel.is_empty() {
+                        let count = counts.entry(item.channel.clone()).or_default();
+                        if *count >= 2 {
+                            continue;
+                        }
+                        *count += 1;
+                    }
+                    results.push(item);
+                    if results.len() == 36 {
+                        return results;
+                    }
+                    break;
                 }
-                results.push(item);
-                if results.len() == 36 {
-                    return results;
-                }
-                break;
             }
         }
         if results.len() == before {

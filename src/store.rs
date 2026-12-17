@@ -11,6 +11,18 @@ use std::{
 #[serde(default)]
 pub struct Settings {
     pub volume: f32,
+    pub speed: f64,
+    pub ambient: bool,
+    pub compact: bool,
+    pub hide_watched: bool,
+    pub hide_shorts: bool,
+    pub boosted: Vec<String>,
+    pub ignored: Vec<String>,
+    pub blocked: Vec<String>,
+    pub updates: bool,
+    pub restore: bool,
+    pub session: Vec<Page>,
+    pub origin: Option<[f32; 2]>,
     pub quality: u32,
     pub reduced: bool,
     pub light: bool,
@@ -30,6 +42,18 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             volume: 0.65,
+            speed: 1.,
+            ambient: false,
+            compact: false,
+            hide_watched: true,
+            hide_shorts: true,
+            boosted: vec![],
+            ignored: vec![],
+            blocked: vec![],
+            updates: false,
+            restore: false,
+            session: vec![],
+            origin: None,
             quality: 1080,
             reduced: false,
             light: false,
@@ -85,12 +109,19 @@ impl Settings {
             .collect()
     }
 }
+pub enum Undo {
+    History(String, String, i64, f64, f64),
+    Playlist(i64, String, String, i64),
+    Ignore(String),
+    Block(String),
+}
 pub struct Store {
     db: Connection,
     path: PathBuf,
 }
 #[derive(Default)]
 pub struct Profile {
+    pub boosted: Vec<String>,
     pub seeds: Vec<String>,
     pub watched: HashMap<String, bool>,
     pub channels: HashMap<String, u32>,
@@ -255,6 +286,80 @@ impl Store {
         }
         Ok(items)
     }
+    pub fn watched(&self, id: &str) -> bool {
+        self.db
+            .query_row(
+                "SELECT position_sec>=duration_sec*0.95 FROM history WHERE id=?",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap_or(false)
+    }
+    pub fn cache_size(&self) -> i64 {
+        self.db
+            .query_row(
+                "SELECT coalesce(sum(length(data)),0) FROM cache WHERE key LIKE 'stream:%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0)
+    }
+    pub fn history_change(&self, i: &Item, watched: bool) -> Result<Option<Undo>> {
+        let tx = self.db.unchecked_transaction()?;
+        let old = self
+            .db
+            .query_row(
+                "SELECT data,watched_at,position_sec,duration_sec FROM history WHERE id=?",
+                [&i.id],
+                |r| {
+                    Ok(Undo::History(
+                        i.id.clone(),
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        if watched {
+            self.record(i, 1., 1.)?;
+        } else {
+            self.db.execute("DELETE FROM history WHERE id=?", [&i.id])?;
+        }
+        self.db
+            .execute("DELETE FROM cache WHERE key='stream:'||?", [&i.id])?;
+        tx.commit()?;
+        Ok(old)
+    }
+    pub fn remove_item(&self, list: i64, id: &str) -> Result<Undo> {
+        let u = self.db.query_row(
+            "SELECT data,rank FROM playlist_items WHERE list=? AND id=?",
+            params![list, id],
+            |r| Ok(Undo::Playlist(list, id.into(), r.get(0)?, r.get(1)?)),
+        )?;
+        self.edit(list, id, 0)?;
+        Ok(u)
+    }
+    pub fn undo(&self, u: Undo, p: &mut Settings) -> Result<()> {
+        match u {
+            Undo::History(id, data, at, pos, len) => {
+                self.db.execute(
+                    "INSERT OR REPLACE INTO history VALUES(?,?,?,?,?)",
+                    params![id, data, at, pos, len],
+                )?;
+            }
+            Undo::Playlist(list, id, data, rank) => {
+                self.db.execute(
+                    "INSERT OR IGNORE INTO playlist_items VALUES(?,?,?,?)",
+                    params![list, id, data, rank],
+                )?;
+            }
+            Undo::Ignore(id) => p.ignored.retain(|x| x != &id),
+            Undo::Block(id) => p.blocked.retain(|x| x != &id),
+        }
+        Ok(())
+    }
     pub fn record(&self, i: &Item, pos: f64, duration: f64) -> Result<()> {
         self.db.execute(
             "INSERT OR REPLACE INTO history VALUES(?,?,unixepoch(),?,?)",
@@ -357,6 +462,15 @@ mod tests {
             [],
         )?;
         assert!(db.resume_bytes("a").is_some());
+        let mut prefs = Settings::default();
+        let undo = db.history_change(&a, false)?.unwrap();
+        assert_eq!(db.items(&Page::History)?.len(), 1);
+        assert!(db.resume_bytes("a").is_none() && db.watched("b"));
+        db.undo(undo, &mut prefs)?;
+        assert_eq!(db.position("a"), 25.);
+        let u = db.remove_item(n, "a")?;
+        assert!(db.items(&p)?.is_empty());
+        db.undo(u, &mut prefs)?;
         db.clear_history()?;
         assert!(db.resume_bytes("a").is_none());
         assert_eq!(db.position("a"), 0.);

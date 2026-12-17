@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Page {
     #[default]
     Home,
@@ -15,7 +15,7 @@ pub enum Page {
     History,
     Settings,
 }
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Filters {
     pub kind: usize,
     pub date: usize,
@@ -85,7 +85,7 @@ impl Page {
         }
         match seg.as_slice() {
             ["watch", ..] => watch(&arg("v")?),
-            ["embed" | "v", id, ..] => watch(id),
+            ["embed" | "v" | "shorts", id, ..] => watch(id),
             ["playlist", ..] => arg("list").filter(|id| valid(id)).map(Self::Remote),
             ["channel", id, ..] if valid(id) => Some(Self::Channel(id.to_string(), String::new())),
             [kind @ ("c" | "user"), id, ..] if !id.is_empty() => {
@@ -102,6 +102,8 @@ impl Page {
 }
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
 pub struct Item {
+    #[serde(default)]
+    pub short: bool,
     /// Last working recovery quality, stored with history, never a signed URL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_height: Option<u32>,
@@ -142,11 +144,11 @@ mod tests {
             "youtu.be/aqz-KE-bpKQ?t=32",
             "https://music.youtube.com/watch?v=aqz-KE-bpKQ",
             "www.youtube.com/embed/aqz-KE-bpKQ",
+            "youtube.com/shorts/aqz-KE-bpKQ",
         ] {
             assert_eq!(Page::parse(s), Some(Page::Watch("aqz-KE-bpKQ".into())))
         }
         for s in [
-            "youtube.com/shorts/aqz-KE-bpKQ",
             "youtube.com/live/aqz-KE-bpKQ",
             "notyoutube.com/watch?v=aqz-KE-bpKQ",
             "youtube.com@evil.com/watch?v=aqz-KE-bpKQ",
