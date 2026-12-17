@@ -820,11 +820,11 @@ impl App {
             ));
             ui.hyperlink_to(
                 "Help & shortcuts",
-                "https://github.com/Jisakai/ReTube#readme",
+                "https://github.com/Jisakai/Ember#readme",
             );
             ui.hyperlink_to(
                 "Report an issue",
-                "https://github.com/Jisakai/ReTube/issues/new/choose",
+                "https://github.com/Jisakai/Ember/issues/new/choose",
             );
         });
     }
