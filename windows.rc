@@ -1,4 +1,4 @@
-1 ICON "retube.ico"
+1 ICON "ember.ico"
 1 VERSIONINFO
 FILEVERSION @NUMERIC_VERSION@
 PRODUCTVERSION @NUMERIC_VERSION@
@@ -9,11 +9,11 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "FileDescription", "ReTube desktop player"
+            VALUE "FileDescription", "Ember desktop player"
             VALUE "FileVersion", "@VERSION@"
-            VALUE "InternalName", "retube"
-            VALUE "OriginalFilename", "retube.exe"
-            VALUE "ProductName", "ReTube"
+            VALUE "InternalName", "ember"
+            VALUE "OriginalFilename", "ember.exe"
+            VALUE "ProductName", "Ember"
             VALUE "ProductVersion", "@VERSION@"
         END
     END

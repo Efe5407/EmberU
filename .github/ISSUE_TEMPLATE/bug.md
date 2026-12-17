@@ -11,7 +11,7 @@ about: Report a reproducible problem with playback, the library or the interface
 
 **Environment**
 
-- ReTube version (bottom of Settings)
+- Ember version (bottom of Settings)
 - Windows version and display scaling
 - For playback issues, include quality, recovery setting and approximate timestamp.
 - Optional public video ID, if safe to share

@@ -808,8 +808,8 @@ mod tests {
         let mut profile = crate::store::Profile::default();
         profile.seeds.push(id.into());
         profile.watched.insert(d.items[0].id.clone(), true);
-        let recs = home(profile)?;
-        assert_eq!(recs.title, "Based on your history");
+        let recs = home(profile, vec!["watercolor".into()])?;
+        assert_eq!(recs.title, "For you");
         assert!(!recs.items.iter().any(|v| v.id == d.items[0].id));
         for p in [
             Page::Channel("@Fireship".into(), String::new()),
@@ -825,36 +825,14 @@ mod tests {
     }
 }
 
-pub fn home(profile: crate::store::Profile) -> Result<Data> {
+pub fn home(profile: crate::store::Profile, topics: Vec<String>) -> Result<Data> {
     // Keep related results and wider interests in separate pools so agreement
     // between several very similar seeds cannot crowd out discovery.
     let mut ranked = std::collections::HashMap::<String, (i32, Item)>::new();
-    let day = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as usize
-        / 86400;
-    let games = [
-        "game development devlog",
-        "game design breakdown",
-        "game engine programming",
-    ];
-    let sandbox = [
-        "sandbox survival games playthrough",
-        "modded survival games progression",
-        "sandbox game creative base building",
-        "coop survival crafting game adventures",
-        "automation factory games megabase",
-    ];
-    let variety = [
-        "indie game challenge run",
-        "hidden gem indie games gameplay",
-        "roguelike game challenge runs",
-        "gaming experiments breaking games",
-        "indie games video essay",
-        "game mods showcase gameplay",
-        "gaming speedrun stories",
-    ];
+    if topics.is_empty() && profile.seeds.is_empty() {
+        return feed(&Page::Home, "");
+    }
+    let mut pools: [Vec<Item>; crate::store::TOPIC_LIMIT + 1] = Default::default();
     let discover = |query: &str| {
         feed(
             &Page::Search(
@@ -869,17 +847,19 @@ pub fn home(profile: crate::store::Profile) -> Result<Data> {
         .map(|d| d.items)
         .unwrap_or_default()
     };
-    let (games, sandbox, variety) = std::thread::scope(|scope| {
-        let g = scope.spawn(|| discover(games[day % games.len()]));
-        let t = scope.spawn(|| discover(sandbox[day % sandbox.len()]));
-        let m = discover(variety[day % variety.len()]);
-        (
-            g.join().unwrap_or_default(),
-            t.join().unwrap_or_default(),
-            m,
-        )
-    });
     std::thread::scope(|scope| {
+        // One pool per keyword, plus history. Limit search concurrency to four.
+        let searches: Vec<_> = pools[1..]
+            .chunks_mut(3)
+            .zip(topics.chunks(3))
+            .map(|(slots, queries)| {
+                scope.spawn(move || {
+                    for (slot, q) in slots.iter_mut().zip(queries) {
+                        *slot = discover(q);
+                    }
+                })
+            })
+            .collect();
         let tasks: Vec<_> = profile
             .seeds
             .iter()
@@ -902,33 +882,33 @@ pub fn home(profile: crate::store::Profile) -> Result<Data> {
                 ranked.entry(i.id.clone()).or_insert((0, i)).0 += score;
             }
         }
+        for job in searches {
+            let _ = job.join();
+        }
     });
-    if ranked.is_empty() && games.is_empty() && sandbox.is_empty() && variety.is_empty() {
+    if ranked.is_empty() && pools.iter().all(Vec::is_empty) {
         return feed(&Page::Home, "");
     }
     let mut entries: Vec<_> = ranked.into_values().collect();
     entries.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.id.cmp(&b.1.id)));
+    pools[0] = entries.into_iter().map(|x| x.1).collect();
+    let items = mix(pools, &profile);
+    if items.is_empty() {
+        return feed(&Page::Home, "");
+    }
     Ok(Data {
-        title: if profile.seeds.is_empty() {
-            "Gaming & game development"
-        } else {
-            "Based on your history"
+        title: match (topics.is_empty(), profile.seeds.is_empty()) {
+            (true, _) => "Based on your history",
+            (_, true) => "Your interests",
+            _ => "For you",
         }
         .into(),
-        items: mix(
-            [
-                entries.into_iter().map(|x| x.1).collect(),
-                sandbox,
-                games,
-                variety,
-            ],
-            &profile,
-        ),
+        items,
         ..Default::default()
     })
 }
 
-fn mix(pools: [Vec<Item>; 4], profile: &crate::store::Profile) -> Vec<Item> {
+fn mix<const N: usize>(pools: [Vec<Item>; N], profile: &crate::store::Profile) -> Vec<Item> {
     let mut sources = pools.map(Vec::into_iter);
     let mut seen = HashSet::new();
     let mut counts = std::collections::HashMap::<String, usize>::new();

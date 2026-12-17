@@ -29,3 +29,5 @@ jobs:
           rustfmt --edition 2024 --check src/controls.rs src/backdrop.rs
       - name: Build, run offline tests and package
         run: ./build.ps1 -Test
+      - name: Verify the installer in an isolated directory
+        run: ./test-installer.ps1

@@ -1,4 +1,4 @@
-# ReTube — Design notes
+# Ember — Design notes
 
 Inherited from `Jisakai/UnityManual` (`src/style.rs`, `chrome.rs`, `main.rs`) and Zed's One Dark overrides.
 Same family: translucent acrylic window, One Dark surfaces, `#e61924` accent, Inter UI font, hairline borders.
@@ -52,4 +52,4 @@ Window: `ViewportBuilder::with_transparent(true)` + `DwmExtendFrameIntoClientAre
 
 ## What NOT to copy from UnityManual
 
-- Dense reader typography (13–15px), inspector-like density. ReTube is a media app: larger thumbnails (16:9), bigger hit targets (min 32 px), title 14–15 px two-line clamp.
+- Dense reader typography (13–15px), inspector-like density. Ember is a media app: larger thumbnails (16:9), bigger hit targets (min 32 px), title 14–15 px two-line clamp.

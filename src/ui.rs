@@ -25,7 +25,7 @@ fn brand(ui: &mut Ui) {
         Stroke::NONE,
     ));
     ui.label(
-        RichText::new("ReTube")
+        RichText::new("Ember")
             .font(bold(20.))
             .color(colors.white)
             .extra_letter_spacing(-0.6),
@@ -625,11 +625,82 @@ impl App {
         }
         false
     }
+    fn suggestions(&mut self, ui: &mut Ui) {
+        let colors = Palette::for_ui(ui);
+        card(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            cap(ui, "LAB");
+            ui.add_space(5.);
+            ui.label(
+                RichText::new("Suggestion keywords")
+                    .font(bold(17.))
+                    .color(colors.white),
+            );
+            ui.label(txt(
+                "Type a phrase and press comma or Enter. Paste a list to add several at once.",
+                13.,
+                colors.muted,
+            ));
+            ui.add_space(4.);
+            let (field, add) = ui
+                .horizontal(|ui| {
+                    let field = ui.add(
+                        TextEdit::singleline(&mut self.keyword_draft)
+                            .id(Id::unique("suggestion-keywords"))
+                            .hint_text("Add an interest…")
+                            .desired_width((ui.available_width() - 72.).max(80.)),
+                    );
+                    let add = ui
+                        .add_enabled(!self.keyword_draft.trim().is_empty(), Button::new("Add"))
+                        .clicked();
+                    (field, add)
+                })
+                .inner;
+            let submit = add || (field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
+            if submit || field.changed() {
+                self.prefs.commit_keywords(&mut self.keyword_draft, submit);
+                if submit {
+                    field.request_focus();
+                }
+            }
+            if !self.prefs.keywords.is_empty() {
+                ui.add_space(5.);
+                let mut remove = None;
+                ui.horizontal_wrapped(|ui| {
+                    for (n, keyword) in self.prefs.keywords.iter().enumerate() {
+                        if ui
+                            .add(
+                                Button::new(txt(&format!("{keyword}   ×"), 14., colors.body))
+                                    .corner_radius(14)
+                                    .fill(colors.active)
+                                    .truncate(),
+                            )
+                            .on_hover_text(format!("Remove {keyword}"))
+                            .clicked()
+                        {
+                            remove = Some(n);
+                        }
+                    }
+                });
+                if let Some(n) = remove {
+                    self.prefs.keywords.remove(n);
+                }
+            }
+            ui.add_space(4.);
+            let help = concat!(
+                "Home searches YouTube for up to ten keywords at a time. ",
+                "Refresh to rotate them. Keywords also work with history off."
+            );
+            ui.label(txt(help, 13., colors.muted));
+        });
+        ui.add_space(12.);
+    }
     fn preferences(&mut self, ui: &mut Ui) {
         let colors = Palette::for_ui(ui);
         ui.set_max_width(680.);
         heading(ui, "Settings");
         ui.add_space(14.);
+        self.suggestions(ui);
         card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             cap(ui, "APPEARANCE");
@@ -682,7 +753,7 @@ impl App {
                 "Recover failed streams automatically",
             );
             ui.label(txt(
-                "If YouTube rejects a stream, ReTube can run yt-dlp locally to find another one.",
+                "If YouTube rejects a stream, Ember can run yt-dlp locally to find another one.",
                 13.,
                 colors.muted,
             ));
@@ -732,6 +803,7 @@ impl App {
                             }
                         }
                         self.confirm_clear = false;
+                        self.invalidate_home();
                         self.notify("Watch history cleared");
                     }
                 });
@@ -742,7 +814,7 @@ impl App {
         ui.add_space(14.);
         ui.horizontal_wrapped(|ui| {
             ui.label(txt(
-                concat!("ReTube  ", env!("CARGO_PKG_VERSION")),
+                concat!("Ember  ", env!("CARGO_PKG_VERSION")),
                 14.,
                 colors.muted,
             ));
@@ -1331,6 +1403,9 @@ impl App {
             self.ctx
                 .request_repaint_after(Duration::from_millis(2500).saturating_sub(start.elapsed()))
         }
+        if prev.keywords != self.prefs.keywords || prev.personalized != self.prefs.personalized {
+            self.invalidate_home();
+        }
         if prev.light != self.prefs.light {
             apply_theme(&self.ctx, self.prefs.light);
         }
@@ -1362,7 +1437,7 @@ mod tests {
         };
         let target = value.parse::<u64>()?.clamp(10, 600);
         let dir = std::env::temp_dir().join(format!(
-            "retube-soak-{}-{}",
+            "ember-soak-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)?
@@ -1458,7 +1533,7 @@ mod tests {
     #[test]
     fn shell_and_navigation() -> anyhow::Result<()> {
         let dir = std::env::temp_dir().join(format!(
-            "retube-shell-{}-{}",
+            "ember-shell-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)?
@@ -1475,6 +1550,18 @@ mod tests {
             Page::History,
         );
         app.open(Page::Settings, false);
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1100., 800.))),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input.clone(), |ui| app.draw(ui));
+        ctx.memory_mut(|m| m.request_focus(Id::unique("suggestion-keywords")));
+        input.events = vec![Event::Text("rock climbing,".into())];
+        let _ = ctx.run_ui(input.clone(), |ui| app.draw(ui));
+        assert_eq!(app.prefs.keywords, ["rock climbing"]);
+        input.events = vec![Event::Paste(" clay, jazz,clay,".into())];
+        let _ = ctx.run_ui(input, |ui| app.draw(ui));
+        assert_eq!(app.prefs.keywords, ["rock climbing", "clay", "jazz"]);
         app.open(Page::Playlists, true);
         assert_eq!(app.tabs.len(), 2);
         app.switch(0);
@@ -1595,7 +1682,7 @@ mod tests {
                         }
                     })
                     .collect();
-                assert!(labels.iter().any(|(t, _)| *t == "ReTube"));
+                assert!(labels.iter().any(|(t, _)| *t == "Ember"));
                 if page == Page::Home {
                     assert!(
                         labels

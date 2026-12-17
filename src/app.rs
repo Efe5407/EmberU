@@ -31,6 +31,7 @@ pub struct Tab {
     pub recent: Vec<Item>,
     pub lists: Vec<(i64, String)>,
     pub subscribed: bool,
+    pub home_stale: bool,
     resolving: bool,
     recovery_attempted: bool,
     backup: Option<api::Streams>,
@@ -108,6 +109,8 @@ pub struct App {
     pub focus: bool,
     pub save_menu: bool,
     pub confirm_clear: bool,
+    pub keyword_draft: String,
+    topic_offset: usize,
     pub error: Option<String>,
     pub url_text: String,
 }
@@ -149,6 +152,8 @@ impl App {
             focus: false,
             save_menu: false,
             confirm_clear: false,
+            keyword_draft: String::new(),
+            topic_offset: 0,
             error: None,
             url_text: String::new(),
         };
@@ -289,7 +294,19 @@ impl App {
             self.load(p)
         }
     }
+    pub fn invalidate_home(&mut self) {
+        self.topic_offset = 0;
+        for tab in &mut self.tabs {
+            if tab.page == Page::Home {
+                tab.home_stale = true;
+            }
+        }
+    }
     pub fn refresh_local(&mut self) {
+        if self.tab().home_stale && self.tab().page == Page::Home {
+            self.load(Page::Home);
+            return;
+        }
         let p = self.tab().page.clone();
         if matches!(p, Page::Playlists | Page::Watch(_))
             && let Some(lists) = self.check(self.db.lists())
@@ -349,15 +366,21 @@ impl App {
                 });
                 self.request(Job::Related, move || api::related(&other));
             }
-            Page::Home if self.prefs.personalized => {
-                let profile = self.check(self.db.profile()).unwrap_or_default();
-                self.request(Job::Page, move || api::home(profile))
+            Page::Home => {
+                let profile = if self.prefs.personalized {
+                    self.check(self.db.profile()).unwrap_or_default()
+                } else {
+                    Default::default()
+                };
+                let topics = self.prefs.topics(self.topic_offset);
+                self.topic_offset = self.topic_offset.wrapping_add(topics.len());
+                self.request(Job::Page, move || api::home(profile, topics))
             }
             Page::Search(ref q, _) if q.is_empty() => {
                 self.current().busy = false;
                 self.focus = true
             }
-            Page::Search(..) | Page::Channel(..) | Page::Remote(_) | Page::Home => {
+            Page::Search(..) | Page::Channel(..) | Page::Remote(_) => {
                 self.request(Job::Page, move || api::feed(&p, ""))
             }
             _ => self.current().busy = false,
@@ -619,7 +642,7 @@ mod tests {
     #[test]
     fn watch_replies_are_scoped_to_their_tab_and_load() -> anyhow::Result<()> {
         let dir = std::env::temp_dir().join(format!(
-            "retube-replies-{}-{}",
+            "ember-replies-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)?

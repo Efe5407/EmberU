@@ -19,8 +19,15 @@ fn window_icon() -> IconData {
     }
 }
 fn main() -> anyhow::Result<()> {
-    let root = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
-        .join("ReTube");
+    let local = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default());
+    // Keep the library in place on upgrade, including existing portable installations.
+    let legacy = local.join("ReTube");
+    let root = if legacy.join("library.sqlite3").is_file() || legacy.join("settings.json").is_file()
+    {
+        legacy
+    } else {
+        local.join("Ember")
+    };
     let db = store::Store::open(&root)?;
     let prefs = db.settings();
     let mut args = std::env::args().skip(1);
@@ -41,7 +48,7 @@ fn main() -> anyhow::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "ReTube",
+        "Ember",
         options,
         Box::new(move |cc| {
             let ctx = &cc.egui_ctx;

@@ -9,7 +9,7 @@ $null = $notices.AppendLine('Rust dependencies and build tools for Windows x64')
 $null = $notices.AppendLine('Includes build-only dependencies. See Cargo.lock for exact source revisions.')
 $licenses = [ordered]@{}
 foreach ($crate in ($graph.packages | Sort-Object name,version)) {
-    if ($crate.name -eq 'retube') { continue }
+    if ($crate.name -eq 'ember') { continue }
     $id = "$($crate.name) $($crate.version)"
     $null = $notices.AppendLine("$id  $($crate.license)  $($crate.repository)")
     $directory = Split-Path -Parent $crate.manifest_path

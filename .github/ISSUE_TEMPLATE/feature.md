@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: Suggest an improvement to ReTube
+about: Suggest an improvement to Ember
 ---
 
 What are you trying to do? What would make that easier?

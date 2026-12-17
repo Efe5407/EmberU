@@ -20,6 +20,7 @@ pub struct Settings {
     pub client: String,
     pub sidebar: bool,
     pub personalized: bool,
+    pub keywords: Vec<String>,
     pub maximized: bool,
     pub size: [f32; 2],
 }
@@ -36,9 +37,48 @@ impl Default for Settings {
             client: "Auto".into(),
             sidebar: true,
             personalized: true,
+            keywords: Vec::new(),
             maximized: true,
             size: [1280., 800.],
         }
+    }
+}
+pub const TOPIC_LIMIT: usize = 10;
+impl Settings {
+    // Keep the unfinished phrase editable when a comma-separated list is pasted.
+    pub fn commit_keywords(&mut self, draft: &mut String, submit: bool) {
+        let end = if submit {
+            draft.len()
+        } else if let Some(i) = draft.rfind(',') {
+            i + 1
+        } else {
+            return;
+        };
+        let chunk: String = draft.drain(..end).collect();
+        for phrase in chunk.split(',') {
+            let keyword = phrase.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !keyword.is_empty()
+                && !self
+                    .keywords
+                    .iter()
+                    .any(|k| k.to_lowercase() == keyword.to_lowercase())
+            {
+                self.keywords.push(keyword);
+            }
+        }
+    }
+    pub fn topics(&self, offset: usize) -> Vec<String> {
+        let n = self.keywords.len();
+        if n == 0 {
+            return vec![];
+        }
+        self.keywords
+            .iter()
+            .cycle()
+            .skip(offset % n)
+            .take(n.min(TOPIC_LIMIT))
+            .cloned()
+            .collect()
     }
 }
 pub struct Store {
@@ -222,9 +262,26 @@ impl Store {
 mod tests {
     use super::*;
     #[test]
+    fn keywords() {
+        let mut prefs = Settings::default();
+        assert!(prefs.topics(0).is_empty());
+        let mut draft = "ceramics, trail  running, , CERAMICS,猫, jazz".to_owned();
+        prefs.commit_keywords(&mut draft, false);
+        assert_eq!(draft, " jazz");
+        assert_eq!(prefs.topics(0), ["ceramics", "trail running", "猫"]);
+        prefs.commit_keywords(&mut draft, true);
+        assert!(draft.is_empty());
+        assert_eq!(prefs.topics(3), ["jazz", "ceramics", "trail running", "猫"]);
+        prefs.keywords.remove(1);
+        assert_eq!(prefs.topics(0), ["ceramics", "猫", "jazz"]);
+        prefs.keywords = (0..12).map(|n| n.to_string()).collect();
+        assert_eq!(prefs.topics(0).len(), 10);
+        assert_eq!(prefs.topics(10)[..3], ["10", "11", "0"]);
+    }
+    #[test]
     fn library() -> Result<()> {
         let path = std::env::temp_dir().join(format!(
-            "retube-test-{}-{}",
+            "ember-test-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)?
@@ -263,9 +320,11 @@ mod tests {
         assert_eq!(db.items(&p)?.len(), 1);
         let mut prefs: Settings = serde_json::from_str(r#"{"volume":0.4}"#)?;
         assert!(prefs.remember && !prefs.light);
+        prefs.keywords.push("kites".into());
         prefs.light = true;
         db.save(&prefs)?;
         assert!(db.settings().light);
+        assert_eq!(db.settings().keywords, ["kites"]);
         drop(db);
         std::fs::remove_file(path.join("settings.json"))?;
         std::fs::remove_file(path.join("library.sqlite3"))?;

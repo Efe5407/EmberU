@@ -1,7 +1,7 @@
-ReTube
+Ember
 Licensed under the Apache License, Version 2.0.
 
-ReTube incorporates modified window setup and styling from UnityManual
+Ember incorporates modified window setup and styling from UnityManual
 (https://github.com/Jisakai/UnityManual). See LICENSE-UnityManual.txt.
 Changes include acrylic tinting, light and dark palettes, media controls,
 and the Windows player window configuration.

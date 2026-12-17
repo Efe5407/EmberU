@@ -49,7 +49,7 @@ fn main() {
     println!("cargo:rerun-if-changed=src/icon.rs");
     println!("cargo:rerun-if-changed=windows.rc");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    fs::write(out.join("retube.ico"), windows_icon()).unwrap();
+    fs::write(out.join("ember.ico"), windows_icon()).unwrap();
     let numeric = concat!(
         env!("CARGO_PKG_VERSION_MAJOR"),
         ",",
@@ -61,15 +61,12 @@ fn main() {
     let resource = include_str!("windows.rc")
         .replace("@NUMERIC_VERSION@", numeric)
         .replace("@VERSION@", env!("CARGO_PKG_VERSION"));
-    fs::write(out.join("retube.rc"), resource).unwrap();
+    fs::write(out.join("ember.rc"), resource).unwrap();
     let status = Command::new("windres")
         .current_dir(&out)
-        .args(["-i", "retube.rc", "-O", "coff", "-o", "retube-res.o"])
+        .args(["-i", "ember.rc", "-O", "coff", "-o", "ember-res.o"])
         .status()
         .expect("Install MSYS2 MinGW64 binutils and add it to PATH");
     assert!(status.success(), "Windows resource compilation failed");
-    println!(
-        "cargo:rustc-link-arg={}",
-        out.join("retube-res.o").display()
-    );
+    println!("cargo:rustc-link-arg={}", out.join("ember-res.o").display());
 }
