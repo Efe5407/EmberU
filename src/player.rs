@@ -370,20 +370,9 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64, resolved: bool) -
         sh.ctx.request_repaint();
     } else {
         let mut dec = decoder.video()?;
-        let (w, h) = (dec.width(), dec.height());
-        ensure!(
-            w > 0 && h > 0 && w <= 8192 && h <= 8192,
-            "invalid frame dimensions"
-        );
-        let mut scale = software::scaling::context::Context::get(
-            dec.format(),
-            w,
-            h,
-            format::Pixel::RGB24,
-            w,
-            h,
-            software::scaling::flag::Flags::BILINEAR,
-        )?;
+        // Incomplete HTTP probes can leave the decoder format unspecified.
+        // libswscale can abort on that value, so use the first decoded frame.
+        let mut scale = None;
         let mut frame = frame::Video::empty();
         let mut rgb = frame::Video::empty();
         let mut first = true;
@@ -414,7 +403,28 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64, resolved: bool) -
                 if !first && pts + 0.08 < clock {
                     continue;
                 }
-                scale.run(&frame, &mut rgb)?;
+                let (w, h) = (frame.width(), frame.height());
+                ensure!(
+                    w > 0
+                        && h > 0
+                        && w <= 8192
+                        && h <= 8192
+                        && frame.format() != format::Pixel::None,
+                    "reading stream: invalid decoded video frame"
+                );
+                let scaler = match &mut scale {
+                    Some(scaler) => scaler,
+                    None => scale.insert(software::scaling::context::Context::get(
+                        frame.format(),
+                        w,
+                        h,
+                        format::Pixel::RGB24,
+                        w,
+                        h,
+                        software::scaling::flag::Flags::BILINEAR,
+                    )?),
+                };
+                scaler.run(&frame, &mut rgb)?;
                 let mut pixels = Vec::with_capacity((w * h) as usize);
                 for row in rgb.data(0).chunks(rgb.stride(0)).take(h as usize) {
                     pixels.extend(
@@ -474,7 +484,7 @@ mod tests {
     #[test]
     #[ignore = "uses YouTube and the default WASAPI device at zero volume"]
     fn live_playback() -> Result<()> {
-        let data = crate::api::watch("aqz-KE-bpKQ", 720, "Auto", false, None)?;
+        let data = crate::api::watch("aqz-KE-bpKQ", 720, "Auto", None)?;
         let mut streams = data.streams.context(data.error)?;
         let ctx = egui::Context::default();
         for pos in [0., 42.] {

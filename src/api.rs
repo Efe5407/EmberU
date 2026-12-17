@@ -612,14 +612,22 @@ fn streams(r: &V, cap: u32, client: &str) -> Option<Streams> {
     })
 }
 pub fn fallback(id: &str, cap: u32) -> Result<Streams> {
+    // Prefer a single client for the first lookup. Some videos need the full
+    // client set, so keep the normal resolver for failed lookups and stale URLs.
+    resolve_with(id, cap, "youtube:skip=hls,dash;player_client=visionos")
+        .or_else(|_| standard_fallback(id, cap))
+}
+pub fn standard_fallback(id: &str, cap: u32) -> Result<Streams> {
+    resolve_with(id, cap, "youtube:skip=hls,dash")
+}
+fn resolve_with(id: &str, cap: u32, extractor: &str) -> Result<Streams> {
     use std::os::windows::process::CommandExt;
-    let exe = std::env::current_exe()?.with_file_name("yt-dlp.exe");
+    // The directory distribution avoids unpacking the runtime on every invocation.
+    #[cfg(not(test))]
+    let dir = std::env::current_exe()?.with_file_name("resolver");
     #[cfg(test)]
-    let exe = if exe.is_file() {
-        exe
-    } else {
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/yt-dlp.exe")
-    };
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/resolver");
+    let exe = dir.join("yt-dlp.exe");
     let output = std::process::Command::new(exe)
         .creation_flags(0x08000000)
         .args([
@@ -628,7 +636,7 @@ pub fn fallback(id: &str, cap: u32) -> Result<Streams> {
             "--no-cache-dir",
             "--no-plugin-dirs",
             "--extractor-args",
-            "youtube:skip=hls,dash",
+            extractor,
             "--socket-timeout",
             "10",
             "--retries",
@@ -700,13 +708,7 @@ pub fn fallback(id: &str, cap: u32) -> Result<Streams> {
         quality: "yt-dlp".into(),
     })
 }
-pub fn watch(
-    id: &str,
-    cap: u32,
-    client: &str,
-    allow_fallback: bool,
-    cached: Option<Streams>,
-) -> Result<Data> {
+pub fn watch(id: &str, cap: u32, client: &str, cached: Option<Streams>) -> Result<Data> {
     let mut d = Data::default();
     let mut checked_short = false;
     let first = if client == "Auto" {
@@ -769,8 +771,7 @@ pub fn watch(
                 ..Default::default()
             });
         }
-        if allow_fallback
-            && d.video.is_some()
+        if d.video.is_some()
             && let Some(mut st) = cached.clone()
         {
             st.select(cap.min(st.height));
@@ -794,10 +795,7 @@ pub fn watch(
             d.error = s(&r["playabilityStatus"]["reason"])
         }
     }
-    if allow_fallback && d.video.is_some() {
-        d.streams = Some(fallback(id, cap)?);
-        d.error.clear()
-    } else if d.error.is_empty() {
+    if d.error.is_empty() {
         d.error = "No accessible streams. Try the optional resolver in Settings.".into()
     }
     Ok(d)
@@ -838,7 +836,7 @@ mod tests {
         let image = thumbnail(&d.items[0].thumb)?;
         assert!(image.resolution()[0] <= 320);
         let id = "aqz-KE-bpKQ";
-        let d = watch(id, 720, "Auto", false, None)?;
+        let d = watch(id, 720, "Auto", None)?;
         println!("{} {:?}", d.title, d.streams.as_ref().map(|x| &x.quality));
         ensure!(d.streams.is_some(), "{}", d.error);
         let board = d.storyboard.as_ref().context("missing storyboard")?;

@@ -757,7 +757,19 @@ impl App {
                 13.,
                 colors.muted,
             ));
+            if self.prefs.fallback && self.prefs.remember && self.prefs.personalized {
+                ui.checkbox(
+                    &mut self.prefs.prepare_recent,
+                    "Prepare the latest unfinished video on Home",
+                )
+                .on_hover_text("Check for missing links in the background. This may start yt-dlp.");
+            }
             ui.collapsing("Advanced playback", |ui| {
+                ui.checkbox(
+                    &mut self.prefs.borderless_video,
+                    "Use a borderless maximized window for fullscreen",
+                )
+                .on_hover_text("Avoid native fullscreen transitions that can trigger game overlays. The Windows taskbar may stay visible.");
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Preferred client");
                     for c in api::CLIENTS {
@@ -1148,6 +1160,30 @@ impl App {
                     .paint_at(ui, Rect::from_center_size(r.center(), Vec2::splat(32.)));
             }
         } else if self.tab().busy || self.player.is_some() {
+            if self.tab().pos > 0. {
+                let pos = self.tab().pos;
+                if let Some(board) = &self.tab().data.storyboard {
+                    let (url, uv) = board.tile(pos);
+                    if let Some(texture) = self.thumb(&url) {
+                        let inset = Vec2::splat(0.5) / texture.resolution_vec2();
+                        let size = texture.resolution_vec2() * uv.size();
+                        let rect =
+                            Rect::from_center_size(r.center(), size * (w / size.x).min(h / size.y));
+                        Image::from_texture(&texture)
+                            .uv(uv.shrink2(inset))
+                            .corner_radius(if self.full { 0 } else { 10 })
+                            .tint(Color32::from_gray(92))
+                            .paint_at(ui, rect);
+                    }
+                }
+                ui.painter().text(
+                    r.center() + vec2(0., 35.),
+                    Align2::CENTER_CENTER,
+                    format!("Resuming at {}", time(pos)),
+                    med(14.),
+                    WHITE,
+                );
+            }
             Spinner::new()
                 .color(ACCENT)
                 .paint_at(ui, Rect::from_center_size(r.center(), Vec2::splat(32.)));
@@ -1609,6 +1645,25 @@ mod tests {
         let at = db.position("aqz-KE-bpKQ");
         let mut app = App::new(Context::default(), db, prefs, Backdrop::Solid, page);
         wait(&mut app, at, "uncached resume")?;
+        let page = app.tab().page.clone();
+        let prefs = app.prefs.clone();
+        drop(app);
+        let db = crate::store::Store::open(&dir)?;
+        db.clear_resume()?;
+        let at = db.position("aqz-KE-bpKQ");
+        let mut app = App::new(Context::default(), db, prefs, Backdrop::Solid, Page::Home);
+        let before = Instant::now();
+        while before.elapsed() < Duration::from_secs(9) {
+            app.drain();
+            assert!(app.player.is_none());
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        app.open(page, false);
+        wait(
+            &mut app,
+            at,
+            "resume after nine seconds on Home (no saved links)",
+        )?;
         drop(app);
         for name in ["library.sqlite3", "settings.json"] {
             std::fs::remove_file(dir.join(name))?;

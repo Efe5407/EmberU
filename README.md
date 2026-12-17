@@ -14,7 +14,7 @@ Preview builds are unsigned. Check the source of the download and compare the SH
 
 ## Running the portable build
 
-Extract the entire portable ZIP to a fresh folder, then open **ember.exe** inside it. If a SHA-256 file accompanies your download, compare it with the output of Get-FileHash in PowerShell. Keep the FFmpeg DLLs beside the executable. No installer is required. To start with a specific video, run the following command from the extracted folder.
+Extract the entire portable ZIP to a fresh folder, then open **ember.exe** inside it. If a SHA-256 file accompanies your download, compare it with the output of Get-FileHash in PowerShell. Keep the FFmpeg DLLs and the resolver folder beside the executable. No installer is required. To start with a specific video, run the following command from the extracted folder.
 
 ```powershell
 .\ember.exe --watch 'https://www.youtube.com/watch?v=aqz-KE-bpKQ'
@@ -63,6 +63,10 @@ The optional yt-dlp resolver is off by default. If playback fails, use **Use yt-
 
 ### Faster resume
 
+If a saved link is missing, Ember can prepare the most recent unfinished video in the background on Home. This requires automatic recovery, watch history and personalized Home. When the saved position is at least a minute in, Ember may request video details and run yt-dlp for that one video. Playback starts only when you open it. Turn off **Prepare the latest unfinished video on Home** under Playback to disable these requests.
+
+For videos that previously needed recovery, Ember remembers the working resolution with the history entry. A direct open can start finding replacement links while it loads the video details.
+
 With automatic recovery enabled, Ember can reuse replacement streams for recent videos. When saving history is also enabled, Ember stores Windows-protected playback links for up to eight unfinished videos in the local library. The links are usable for up to two hours per save or until shortly before their server expiration, whichever comes first. No video files are saved. Clearing history or disabling either option removes the stored links. Expired links are ignored and purged when the app starts.
 
 ## Building from source
@@ -95,4 +99,4 @@ Window setup and theme helpers are adapted from [UnityManual](https://github.com
 
 The portable build uses [FFmpeg shared libraries](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-16-13-58) from [FFmpeg source](https://github.com/FFmpeg/FFmpeg/tree/c00b149001) and the separate [yt-dlp executable](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12). See the corresponding upstream projects for build details, source and licenses.
 
-The portable package includes the Rust dependency inventory and available license files in THIRD-PARTY.txt. LICENSE-yt-dlp-source.txt covers the upstream source. The packaged executable includes additional dependencies. See [yt-dlp licensing](https://github.com/yt-dlp/yt-dlp#licensing) and the [FFmpeg build scripts](https://github.com/FFmpeg-Builds/FFmpeg-Builds).
+The portable package includes the Rust dependency inventory and available license files in THIRD-PARTY.txt. LICENSE-yt-dlp-source.txt covers the upstream source. The bundled resolver includes additional dependency notices in resolver/_internal/THIRD_PARTY_LICENSES.txt. See [yt-dlp licensing](https://github.com/yt-dlp/yt-dlp#licensing) and the [FFmpeg build scripts](https://github.com/FFmpeg-Builds/FFmpeg-Builds).

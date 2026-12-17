@@ -30,7 +30,13 @@ if (!(Test-Path target/ffmpeg/sdk.sha256) -or (Get-Content target/ffmpeg/sdk.sha
     if ($LASTEXITCODE) { throw 'FFmpeg extraction failed' }
     Set-Content target/ffmpeg/sdk.sha256 $ffmpegHash
 }
-Get-VerifiedFile 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp.exe' target/yt-dlp.exe '4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6'
+Get-VerifiedFile 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_win.zip' target/yt-dlp_win.zip '838224680e56894d2873fad6441c29a6f52641d96f7ecfd03dd3c799be53a9d7'
+function Install-ResolverFiles($Folder) {
+    New-Item -ItemType Directory -Force "$Folder/resolver" | Out-Null
+    tar.exe -xf target/yt-dlp_win.zip -C "$Folder/resolver"
+    if ($LASTEXITCODE) { throw 'Resolver extraction failed' }
+}
+Install-ResolverFiles target
 
 $dlls = 'avcodec-63','avformat-63','avutil-61','swresample-7','swscale-10'
 foreach ($name in $dlls) {
@@ -40,7 +46,7 @@ foreach ($name in $dlls) {
         Copy-Item $source $local
     }
 }
-Copy-Item target/yt-dlp.exe target/release
+Install-ResolverFiles target/release
 try {
     if ($Public) { $env:CARGO_ENCODED_RUSTFLAGS = $publicFlags }
     if ($Test -or $Live) {
@@ -65,7 +71,8 @@ $dest = "target/$Package"
 $archive = "target/$Package-Windows-x64.zip"
 New-Item -ItemType Directory -Force $dest | Out-Null
 foreach ($name in $dlls) { Copy-Item "target/release/$name.dll" $dest }
-Copy-Item target/release/ember.exe, target/yt-dlp.exe, LICENSE, NOTICE, LICENSE-UnityManual.txt, README.md $dest
+Install-ResolverFiles $dest
+Copy-Item target/release/ember.exe, LICENSE, NOTICE, LICENSE-UnityManual.txt, README.md $dest
 New-Item -ItemType Directory -Force "$dest/docs" | Out-Null
 Copy-Item docs/icon.png, docs/RELEASING.md "$dest/docs"
 Copy-Item CONTRIBUTING.md, SECURITY.md $dest
@@ -73,8 +80,11 @@ Copy-Item target/ffmpeg/LICENSE.txt "$dest/LICENSE-FFmpeg.txt"
 Copy-Item target/yt-dlp-LICENSE.txt "$dest/LICENSE-yt-dlp-source.txt"
 & "$PSScriptRoot/notices.ps1" -Destination "$PSScriptRoot/$dest/THIRD-PARTY.txt"
 # Only archive files from the manifest, even if the output folder contains local files.
-$files = @('ember.exe','yt-dlp.exe','LICENSE','NOTICE','LICENSE-UnityManual.txt','README.md','docs/icon.png','docs/RELEASING.md','CONTRIBUTING.md','SECURITY.md','LICENSE-FFmpeg.txt','LICENSE-yt-dlp-source.txt','THIRD-PARTY.txt')
+$files = @('ember.exe','LICENSE','NOTICE','LICENSE-UnityManual.txt','README.md','docs/icon.png','docs/RELEASING.md','CONTRIBUTING.md','SECURITY.md','LICENSE-FFmpeg.txt','LICENSE-yt-dlp-source.txt','THIRD-PARTY.txt')
 $files += $dlls | ForEach-Object { "$_.dll" }
+$resolverFiles = tar.exe -tf target/yt-dlp_win.zip
+if ($LASTEXITCODE) { throw 'Could not read the resolver manifest' }
+$files += $resolverFiles | Where-Object { !$_.EndsWith('/') } | ForEach-Object { "resolver/$_" }
 $paths = $files | ForEach-Object { "$Package/$_" }
 tar.exe -a -cf $archive -C target @paths
 if ($LASTEXITCODE) { throw 'Packaging failed' }

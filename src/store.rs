@@ -17,6 +17,8 @@ pub struct Settings {
     pub solid: bool,
     pub remember: bool,
     pub fallback: bool,
+    pub prepare_recent: bool,
+    pub borderless_video: bool,
     pub client: String,
     pub sidebar: bool,
     pub personalized: bool,
@@ -34,6 +36,8 @@ impl Default for Settings {
             solid: false,
             remember: true,
             fallback: false,
+            prepare_recent: true,
+            borderless_video: true,
             client: "Auto".into(),
             sidebar: true,
             personalized: true,
@@ -258,14 +262,17 @@ impl Store {
         )?;
         Ok(())
     }
+    pub fn resume_point(&self, id: &str) -> (f64, Option<u32>) {
+        self.db.query_row(
+            "SELECT position_sec,data FROM history WHERE id=? AND position_sec<duration_sec*0.95",
+            [id], |r| {
+                let height=serde_json::from_str::<Item>(&r.get::<_,String>(1)?).ok().and_then(|i|i.recovery_height);
+                Ok((r.get(0)?,height))
+            }).unwrap_or_default()
+    }
+    #[cfg(test)]
     pub fn position(&self, id: &str) -> f64 {
-        self.db
-            .query_row(
-                "SELECT position_sec FROM history WHERE id=? AND position_sec<duration_sec*0.95",
-                [id],
-                |r| r.get(0),
-            )
-            .unwrap_or(0.)
+        self.resume_point(id).0
     }
     pub fn profile(&self) -> Result<Profile> {
         let mut p = Profile::default();

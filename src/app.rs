@@ -86,6 +86,24 @@ impl Spring {
 // A per-video lock coalesces overlapping
 // recovery jobs even if the original tab is closed before resolution finishes.
 type StreamSlot = std::sync::Arc<std::sync::Mutex<Option<api::Streams>>>;
+// Only background workers may wait on this lock. The UI always uses try_lock.
+fn resolve_slot(slot: &StreamSlot, id: &str, cap: u32, retry: bool) -> Result<api::Streams> {
+    let mut cached = slot.lock().unwrap();
+    if let Some(s) = cached.as_ref() {
+        let mut streams = s.clone();
+        streams.select(cap);
+        if streams.height <= cap {
+            return Ok(streams);
+        }
+    }
+    let streams = if retry {
+        api::standard_fallback(id, cap)?
+    } else {
+        api::fallback(id, cap)?
+    };
+    *cached = Some(streams.clone());
+    Ok(streams)
+}
 pub struct App {
     resolved: VecDeque<(String, Instant, StreamSlot)>,
     pub ctx: Context,
@@ -219,13 +237,54 @@ impl App {
             .push_back((id.to_string(), Instant::now(), slot.clone()));
         slot
     }
+    // Prepare only one unfinished video. A simultaneous click shares the same
+    // per-video resolver job. No media is decoded until the video is opened.
+    fn prepare_resume(&mut self, id: String, position: f64, height: Option<u32>) {
+        if !self.prefs.fallback || !self.prefs.remember || position < 60. {
+            return;
+        }
+        let slot = self.stream_slot(&id);
+        let limit = self.prefs.quality;
+        let client = self.prefs.client.clone();
+        std::thread::spawn(move || {
+            let Ok(mut cached) = slot.try_lock() else {
+                return;
+            };
+            if cached.is_some() {
+                return;
+            }
+            let cap = if let Some(h) = height {
+                h.min(limit)
+            } else {
+                // Libraries created by earlier releases don't have a recovery hint.
+                let Ok(d) = api::watch(&id, limit, &client, None) else {
+                    return;
+                };
+                let Some(stream) = d.streams else { return };
+                if d.duration <= 0. || !api::range_rejected(&stream, position / d.duration) {
+                    return;
+                }
+                stream.height
+            };
+            if std::sync::Arc::strong_count(&slot) > 1 {
+                *cached = api::fallback(&id, cap).ok();
+            }
+        });
+    }
     pub fn record(&mut self) {
         let t = self.tab();
         if self.prefs.remember
             && let Some(i) = &t.data.video
             && t.pos > 0.
         {
-            let result = self.db.record(i, t.pos, t.data.duration);
+            let mut entry = i.clone();
+            let replacement = t
+                .backup
+                .as_ref()
+                .or(t.data.streams.as_ref())
+                .filter(|s| s.quality == "yt-dlp");
+            entry.recovery_height = replacement.map(|s| s.height);
+            let result = self.db.record(&entry, t.pos, t.data.duration);
             let finished = t.data.duration > 0. && t.pos >= t.data.duration * 0.95;
             if finished {
                 self.db.forget_resume(&i.id);
@@ -234,11 +293,7 @@ impl App {
                 && !finished
                 && self.prefs.fallback
                 && !t.saved_resume
-                && let Some(s) = t
-                    .backup
-                    .as_ref()
-                    .or(t.data.streams.as_ref())
-                    .filter(|s| s.quality == "yt-dlp")
+                && let Some(s) = replacement
                 && self.db.save_resume(&i.id, s).is_ok()
             {
                 self.current().saved_resume = true;
@@ -262,8 +317,16 @@ impl App {
     }
     pub fn toggle_full(&mut self) {
         self.full = !self.full;
-        self.ctx
-            .send_viewport_cmd(ViewportCommand::Fullscreen(self.full))
+        if self.prefs.borderless_video {
+            self.ctx
+                .send_viewport_cmd(ViewportCommand::Decorations(!self.full));
+            self.ctx.send_viewport_cmd(ViewportCommand::Maximized(
+                self.full || self.prefs.maximized,
+            ));
+        } else {
+            self.ctx
+                .send_viewport_cmd(ViewportCommand::Fullscreen(self.full));
+        }
     }
     pub fn set_quality(&mut self, resolution: Option<u32>) {
         let cap = resolution.unwrap_or(self.prefs.quality);
@@ -414,19 +477,16 @@ impl App {
         self.current().busy = true;
         match p {
             Page::Watch(id) => {
-                if self.prefs.remember {
-                    self.current().pos = self.db.position(&id);
-                }
+                let (position, height) = if self.prefs.remember {
+                    self.db.resume_point(&id)
+                } else {
+                    (0., None)
+                };
+                self.current().pos = position;
                 let prefs = self.prefs.clone();
                 let other = id.clone();
-                let cached = if prefs.fallback {
-                    self.stream_slot(&id)
-                        .try_lock()
-                        .ok()
-                        .and_then(|s| s.clone())
-                } else {
-                    None
-                };
+                let slot = prefs.fallback.then(|| self.stream_slot(&id));
+                let cached = slot.as_ref().and_then(|slot| slot.try_lock().ok()?.clone());
                 let sealed = if cached.is_none()
                     && prefs.fallback
                     && prefs.remember
@@ -436,14 +496,36 @@ impl App {
                 } else {
                     None
                 };
+                if height.is_some() && sealed.is_none() && cached.is_none() {
+                    self.prepare_resume(id.clone(), position, height);
+                }
                 self.request(Job::Page, move || {
                     let cached = cached
                         .or_else(|| crate::resume::open(&id, sealed.as_deref()?, prefs.quality));
-                    api::watch(&id, prefs.quality, &prefs.client, prefs.fallback, cached)
+                    let mut data = api::watch(&id, prefs.quality, &prefs.client, cached)?;
+                    if data.video.is_some()
+                        && data.streams.is_none()
+                        && let Some(slot) = slot
+                    {
+                        data.streams = Some(resolve_slot(&slot, &id, prefs.quality, false)?);
+                        data.error.clear();
+                    }
+                    Ok(data)
                 });
                 self.request(Job::Related, move || api::related(&other));
             }
             Page::Home => {
+                if self.prefs.prepare_recent
+                    && self.prefs.personalized
+                    && self.prefs.remember
+                    && self.prefs.fallback
+                    && let Some(item) = self.tab().recent.first()
+                    && self.db.resume_bytes(&item.id).is_none()
+                {
+                    let id = item.id.clone();
+                    let (pos, height) = self.db.resume_point(&id);
+                    self.prepare_resume(id, pos, height);
+                }
                 let profile = if self.prefs.personalized {
                     self.check(self.db.profile()).unwrap_or_default()
                 } else {
@@ -509,17 +591,12 @@ impl App {
             .unwrap_or(self.prefs.quality);
         self.current().resolving = true;
         let slot = self.stream_slot(&id);
+        // While direct playback is still buffered we have time for the full
+        // lookup. A fast link that fails at the handoff costs a second startup.
+        let full_lookup = self.tab().retried_resolved || !self.tab().busy;
         self.request(Job::Resolver, move || {
-            let mut cached = slot.lock().unwrap();
-            let mut streams = if let Some(s) = cached.as_ref() {
-                s.clone()
-            } else {
-                api::fallback(&id, cap)?
-            };
-            streams.select(cap);
-            *cached = Some(streams.clone());
             Ok(Data {
-                streams: Some(streams),
+                streams: Some(resolve_slot(&slot, &id, cap, full_lookup)?),
                 ..Default::default()
             })
         });

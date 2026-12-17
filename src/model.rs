@@ -102,6 +102,9 @@ impl Page {
 }
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
 pub struct Item {
+    /// Last working recovery quality, stored with history, never a signed URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_height: Option<u32>,
     #[serde(skip)]
     pub progress: f32,
     pub id: String,
