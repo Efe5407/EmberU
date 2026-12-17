@@ -611,9 +611,6 @@ mod tests {
 }
 
 pub fn home(profile: crate::store::Profile) -> Result<Data> {
-    if profile.seeds.is_empty() {
-        return feed(&Page::Home, "");
-    }
     // Keep related results and wider interests in separate pools so agreement
     // between several very similar seeds cannot crowd out discovery.
     let mut ranked = std::collections::HashMap::<String, (i32, Item)>::new();
@@ -627,11 +624,21 @@ pub fn home(profile: crate::store::Profile) -> Result<Data> {
         "game design breakdown",
         "game engine programming",
     ];
-    let tech = [
-        "computer science explained",
-        "retro computing hardware",
-        "engineering science projects",
-        "graphics programming",
+    let sandbox = [
+        "sandbox survival games playthrough",
+        "modded survival games progression",
+        "sandbox game creative base building",
+        "coop survival crafting game adventures",
+        "automation factory games megabase",
+    ];
+    let variety = [
+        "indie game challenge run",
+        "hidden gem indie games gameplay",
+        "roguelike game challenge runs",
+        "gaming experiments breaking games",
+        "indie games video essay",
+        "game mods showcase gameplay",
+        "gaming speedrun stories",
     ];
     let discover = |query: &str| {
         feed(
@@ -647,10 +654,15 @@ pub fn home(profile: crate::store::Profile) -> Result<Data> {
         .map(|d| d.items)
         .unwrap_or_default()
     };
-    let (games, tech) = std::thread::scope(|scope| {
+    let (games, sandbox, variety) = std::thread::scope(|scope| {
         let g = scope.spawn(|| discover(games[day % games.len()]));
-        let t = discover(tech[day % tech.len()]);
-        (g.join().unwrap_or_default(), t)
+        let t = scope.spawn(|| discover(sandbox[day % sandbox.len()]));
+        let m = discover(variety[day % variety.len()]);
+        (
+            g.join().unwrap_or_default(),
+            t.join().unwrap_or_default(),
+            m,
+        )
     });
     std::thread::scope(|scope| {
         let tasks: Vec<_> = profile
@@ -676,22 +688,32 @@ pub fn home(profile: crate::store::Profile) -> Result<Data> {
             }
         }
     });
-    if ranked.is_empty() && games.is_empty() && tech.is_empty() {
+    if ranked.is_empty() && games.is_empty() && sandbox.is_empty() && variety.is_empty() {
         return feed(&Page::Home, "");
     }
     let mut entries: Vec<_> = ranked.into_values().collect();
     entries.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.id.cmp(&b.1.id)));
     Ok(Data {
-        title: "Based on your history".into(),
+        title: if profile.seeds.is_empty() {
+            "Gaming & game development"
+        } else {
+            "Based on your history"
+        }
+        .into(),
         items: mix(
-            [entries.into_iter().map(|x| x.1).collect(), games, tech],
+            [
+                entries.into_iter().map(|x| x.1).collect(),
+                sandbox,
+                games,
+                variety,
+            ],
             &profile,
         ),
         ..Default::default()
     })
 }
 
-fn mix(pools: [Vec<Item>; 3], profile: &crate::store::Profile) -> Vec<Item> {
+fn mix(pools: [Vec<Item>; 4], profile: &crate::store::Profile) -> Vec<Item> {
     let mut sources = pools.map(Vec::into_iter);
     let mut seen = HashSet::new();
     let mut counts = std::collections::HashMap::<String, usize>::new();
@@ -738,16 +760,21 @@ fn wider_topics_get_space() {
             .collect()
     };
     let items = mix(
-        [pool("state machines"), pool("game dev"), pool("science")],
+        [
+            pool("state machines"),
+            pool("survival"),
+            pool("game dev"),
+            pool("indie games"),
+        ],
         &Default::default(),
     );
-    assert_eq!(items.len(), 6);
+    assert_eq!(items.len(), 8);
     assert_eq!(
         items
             .iter()
-            .take(3)
+            .take(4)
             .map(|i| i.channel.as_str())
             .collect::<Vec<_>>(),
-        ["state machines", "game dev", "science"]
+        ["state machines", "survival", "game dev", "indie games"]
     );
 }
