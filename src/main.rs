@@ -4,6 +4,7 @@ mod app;
 mod icon;
 mod model;
 mod player;
+mod resume;
 mod store;
 mod style;
 mod ui;

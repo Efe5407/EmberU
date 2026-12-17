@@ -16,11 +16,11 @@ static HTTP: LazyLock<ureq::Agent> = LazyLock::new(|| {
 });
 static WORKING: Mutex<&str> = Mutex::new("IOS");
 pub const CLIENTS: [&str; 4] = ["Auto", "IOS", "ANDROID", "WEB"];
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Rendition {
     pub height: u32,
-    video: String,
-    audio: Option<String>,
+    pub(crate) video: String,
+    pub(crate) audio: Option<String>,
 }
 #[derive(Clone, Debug)]
 pub struct Streams {
@@ -493,6 +493,37 @@ pub fn comments(token: &str) -> Result<Data> {
     }
     Ok(d)
 }
+// A successful opening range doesn't establish that later media can be read.
+// Probe just one KiB. Only an explicit rejection justifies preparing a backup.
+pub fn range_rejected(streams: &Streams, fraction: f64) -> bool {
+    let rejected = |url: &str| {
+        let Some(length) = url::Url::parse(url)
+            .ok()
+            .and_then(|u| {
+                u.query_pairs()
+                    .find(|(k, _)| k == "clen")?
+                    .1
+                    .parse::<u64>()
+                    .ok()
+            })
+            .filter(|n| *n > 2048)
+        else {
+            return false;
+        };
+        let offset = ((length as f64 * fraction.clamp(0., 1.)) as u64).min(length - 1024);
+        matches!(
+            HTTP.get(url)
+                .config()
+                .timeout_global(Some(Duration::from_secs(2)))
+                .build()
+                .header("Range", format!("bytes={offset}-{}", offset + 1023))
+                .call(),
+            Err(ureq::Error::StatusCode(403))
+        )
+    };
+    rejected(&streams.video) || streams.audio.as_deref().is_some_and(rejected)
+}
+
 fn accessible(url: &str, offset: u64) -> bool {
     url.starts_with("https://")
         && HTTP
@@ -595,6 +626,9 @@ pub fn fallback(id: &str, cap: u32) -> Result<Streams> {
             "--ignore-config",
             "--no-playlist",
             "--no-cache-dir",
+            "--no-plugin-dirs",
+            "--extractor-args",
+            "youtube:skip=hls,dash",
             "--socket-timeout",
             "10",
             "--retries",
@@ -666,7 +700,13 @@ pub fn fallback(id: &str, cap: u32) -> Result<Streams> {
         quality: "yt-dlp".into(),
     })
 }
-pub fn watch(id: &str, cap: u32, client: &str, allow_fallback: bool) -> Result<Data> {
+pub fn watch(
+    id: &str,
+    cap: u32,
+    client: &str,
+    allow_fallback: bool,
+    cached: Option<Streams>,
+) -> Result<Data> {
     let mut d = Data::default();
     let mut checked_short = false;
     let first = if client == "Auto" {
@@ -729,6 +769,17 @@ pub fn watch(id: &str, cap: u32, client: &str, allow_fallback: bool) -> Result<D
                 ..Default::default()
             });
         }
+        if allow_fallback
+            && d.video.is_some()
+            && let Some(mut st) = cached.clone()
+        {
+            st.select(cap.min(st.height));
+            if st.height <= cap {
+                d.streams = Some(st);
+                d.error.clear();
+                return Ok(d);
+            }
+        }
         if let Some(st) = streams(&r, cap, c) {
             *WORKING.lock().unwrap() = CLIENTS[1..]
                 .iter()
@@ -787,7 +838,7 @@ mod tests {
         let image = thumbnail(&d.items[0].thumb)?;
         assert!(image.resolution()[0] <= 320);
         let id = "aqz-KE-bpKQ";
-        let d = watch(id, 720, "Auto", false)?;
+        let d = watch(id, 720, "Auto", false, None)?;
         println!("{} {:?}", d.title, d.streams.as_ref().map(|x| &x.quality));
         ensure!(d.streams.is_some(), "{}", d.error);
         let board = d.storyboard.as_ref().context("missing storyboard")?;

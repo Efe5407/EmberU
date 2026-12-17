@@ -243,7 +243,9 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64, resolved: bool) -
     }
     let decoder = context.decoder();
     if start > 0. {
-        input.seek(((start + origin) * 1e6) as i64, ..)?
+        input
+            .seek(((start + origin) * 1e6) as i64, ..)
+            .context("reading stream: seek")?
     }
     let packets = prefetch(input, index, sh, kind, resolved);
     if kind == Type::Audio {
@@ -472,7 +474,7 @@ mod tests {
     #[test]
     #[ignore = "uses YouTube and the default WASAPI device at zero volume"]
     fn live_playback() -> Result<()> {
-        let data = crate::api::watch("aqz-KE-bpKQ", 720, "Auto", false)?;
+        let data = crate::api::watch("aqz-KE-bpKQ", 720, "Auto", false, None)?;
         let mut streams = data.streams.context(data.error)?;
         let ctx = egui::Context::default();
         for pos in [0., 42.] {

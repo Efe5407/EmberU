@@ -753,7 +753,7 @@ impl App {
                 "Recover failed streams automatically",
             );
             ui.label(txt(
-                "If YouTube rejects a stream, Ember can run yt-dlp locally to find another one.",
+                "If a stream fails, Ember uses yt-dlp. With history on, it saves protected links for up to two hours to speed up resume.",
                 13.,
                 colors.muted,
             ));
@@ -804,6 +804,7 @@ impl App {
                         }
                         self.confirm_clear = false;
                         self.invalidate_home();
+                        self.clear_streams();
                         self.notify("Watch history cleared");
                     }
                 });
@@ -1080,7 +1081,7 @@ impl App {
             return;
         }
         self.player = None;
-        self.start()
+        self.start_seek()
     }
     fn play_pause(&mut self) {
         if self.tab().data.streams.is_none() {
@@ -1406,6 +1407,9 @@ impl App {
         if prev.keywords != self.prefs.keywords || prev.personalized != self.prefs.personalized {
             self.invalidate_home();
         }
+        if (prev.fallback && !self.prefs.fallback) || (prev.remember && !self.prefs.remember) {
+            self.clear_streams();
+        }
         if prev.light != self.prefs.light {
             apply_theme(&self.ctx, self.prefs.light);
         }
@@ -1528,6 +1532,88 @@ mod tests {
         }
         std::fs::remove_dir(dir)?;
         anyhow::ensure!(frames > target * 10, "too few video frames");
+        Ok(())
+    }
+    #[test]
+    #[ignore = "uses live streams and muted WASAPI"]
+    fn long_jumps_and_resume() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("ember-jumps-{}", std::process::id()));
+        let prefs = crate::store::Settings {
+            volume: 0.,
+            fallback: true,
+            quality: 4320,
+            ..Default::default()
+        };
+        let page = Page::Watch("aqz-KE-bpKQ".to_owned());
+        let mut app = App::new(
+            Context::default(),
+            crate::store::Store::open(&dir)?,
+            prefs,
+            Backdrop::Solid,
+            page.clone(),
+        );
+        let wait = |app: &mut App, position: f64, label: &str| -> anyhow::Result<()> {
+            let begin = Instant::now();
+            loop {
+                app.drain();
+                let t = app.tab();
+                anyhow::ensure!(t.data.error.is_empty(), "{}", t.data.error);
+                if !t.busy
+                    && !app.waiting_for_frame
+                    && app.frame.is_some()
+                    && t.pos >= position + 0.1
+                {
+                    println!(
+                        "{label}: {:?} to {:.2}s via {}",
+                        begin.elapsed(),
+                        t.pos,
+                        t.data.streams.as_ref().unwrap().quality
+                    );
+                    anyhow::ensure!(t.pos < position + 1.);
+                    return Ok(());
+                }
+                anyhow::ensure!(begin.elapsed().as_secs() < 40, "timeout at {}", t.pos);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait(&mut app, 0., "start")?;
+        wait(&mut app, 13., "preroll")?;
+        for pos in [300., 510.] {
+            app.seek(pos);
+            assert!(app.frame.is_some());
+            wait(&mut app, pos, "jump")?;
+        }
+        let height = app.tab().data.streams.as_ref().unwrap().height;
+        app.open(Page::History, false);
+        app.open(page.clone(), false);
+        wait(&mut app, 510., "resume")?;
+        let was_resolved = app.tab().data.streams.as_ref().unwrap().quality == "yt-dlp";
+        let prefs = app.prefs.clone();
+        drop(app);
+        let db = crate::store::Store::open(&dir)?;
+        if was_resolved {
+            anyhow::ensure!(
+                db.resume_bytes("aqz-KE-bpKQ").is_some(),
+                "missing protected cache"
+            );
+        }
+        let mut app = App::new(Context::default(), db, prefs, Backdrop::Solid, page);
+        wait(&mut app, 510., "restart")?;
+        assert_eq!(height, app.tab().data.streams.as_ref().unwrap().height);
+        let page = app.tab().page.clone();
+        let prefs = app.prefs.clone();
+        drop(app);
+        // Simulate a later session in which saved playback links have expired.
+        let db = crate::store::Store::open(&dir)?;
+        db.clear_resume()?;
+        let at = db.position("aqz-KE-bpKQ");
+        let mut app = App::new(Context::default(), db, prefs, Backdrop::Solid, page);
+        wait(&mut app, at, "uncached resume")?;
+        drop(app);
+        for name in ["library.sqlite3", "settings.json"] {
+            std::fs::remove_file(dir.join(name))?;
+        }
+        std::fs::remove_dir(dir)?;
         Ok(())
     }
     #[test]

@@ -32,6 +32,9 @@ pub struct Tab {
     pub lists: Vec<(i64, String)>,
     pub subscribed: bool,
     pub home_stale: bool,
+    checked_range: bool,
+    retried_resolved: bool,
+    saved_resume: bool,
     resolving: bool,
     recovery_attempted: bool,
     backup: Option<api::Streams>,
@@ -48,6 +51,7 @@ impl Tab {
 #[derive(Clone, Copy)]
 pub enum Job {
     Resolver,
+    RangeCheck,
     Page,
     Related,
     More,
@@ -79,7 +83,11 @@ impl Spring {
         self.value
     }
 }
+// A per-video lock coalesces overlapping
+// recovery jobs even if the original tab is closed before resolution finishes.
+type StreamSlot = std::sync::Arc<std::sync::Mutex<Option<api::Streams>>>;
 pub struct App {
+    resolved: VecDeque<(String, Instant, StreamSlot)>,
     pub ctx: Context,
     pub db: Store,
     pub prefs: Settings,
@@ -120,6 +128,7 @@ impl App {
         let (images, results) = mpsc::channel();
         let width = if prefs.sidebar { 232. } else { 0. };
         let mut a = Self {
+            resolved: Default::default(),
             ctx,
             db,
             prefs,
@@ -188,6 +197,28 @@ impl App {
             ctx.request_repaint()
         });
     }
+    pub fn clear_streams(&mut self) {
+        self.resolved.clear();
+        self.check(self.db.clear_resume());
+        for t in &mut self.tabs {
+            t.backup = None;
+            t.saved_resume = false;
+        }
+    }
+    fn stream_slot(&mut self, id: &str) -> StreamSlot {
+        self.resolved
+            .retain(|(_, time, _)| time.elapsed().as_secs() < 1200);
+        if let Some((_, _, slot)) = self.resolved.iter().find(|(key, _, _)| key == id) {
+            return slot.clone();
+        }
+        if self.resolved.len() >= 8 {
+            self.resolved.pop_front();
+        }
+        let slot = StreamSlot::default();
+        self.resolved
+            .push_back((id.to_string(), Instant::now(), slot.clone()));
+        slot
+    }
     pub fn record(&mut self) {
         let t = self.tab();
         if self.prefs.remember
@@ -195,6 +226,23 @@ impl App {
             && t.pos > 0.
         {
             let result = self.db.record(i, t.pos, t.data.duration);
+            let finished = t.data.duration > 0. && t.pos >= t.data.duration * 0.95;
+            if finished {
+                self.db.forget_resume(&i.id);
+            }
+            if result.is_ok()
+                && !finished
+                && self.prefs.fallback
+                && !t.saved_resume
+                && let Some(s) = t
+                    .backup
+                    .as_ref()
+                    .or(t.data.streams.as_ref())
+                    .filter(|s| s.quality == "yt-dlp")
+                && self.db.save_resume(&i.id, s).is_ok()
+            {
+                self.current().saved_resume = true;
+            }
             self.check(result);
         }
         self.last_save = Instant::now();
@@ -223,9 +271,19 @@ impl App {
         t.resolution = resolution;
         if t.data.streams.as_mut().is_some_and(|s| s.select(cap)) {
             t.data.error.clear();
+            t.saved_resume = false;
             self.player = None;
             self.seeking = None;
-            self.start();
+            self.start_seek();
+        }
+    }
+    pub fn start_seek(&mut self) {
+        if self.prefs.fallback
+            && (self.tab().backup.is_some() || (self.tab().resolving && self.tab().pos >= 60.))
+        {
+            self.resolve_once()
+        } else {
+            self.start()
         }
     }
     pub fn start(&mut self) {
@@ -361,8 +419,27 @@ impl App {
                 }
                 let prefs = self.prefs.clone();
                 let other = id.clone();
+                let cached = if prefs.fallback {
+                    self.stream_slot(&id)
+                        .try_lock()
+                        .ok()
+                        .and_then(|s| s.clone())
+                } else {
+                    None
+                };
+                let sealed = if cached.is_none()
+                    && prefs.fallback
+                    && prefs.remember
+                    && self.tab().pos > 0.
+                {
+                    self.db.resume_bytes(&id)
+                } else {
+                    None
+                };
                 self.request(Job::Page, move || {
-                    api::watch(&id, prefs.quality, &prefs.client, prefs.fallback)
+                    let cached = cached
+                        .or_else(|| crate::resume::open(&id, sealed.as_deref()?, prefs.quality));
+                    api::watch(&id, prefs.quality, &prefs.client, prefs.fallback, cached)
                 });
                 self.request(Job::Related, move || api::related(&other));
             }
@@ -431,9 +508,18 @@ impl App {
             .or_else(|| self.tab().data.streams.as_ref().map(|s| s.height))
             .unwrap_or(self.prefs.quality);
         self.current().resolving = true;
+        let slot = self.stream_slot(&id);
         self.request(Job::Resolver, move || {
+            let mut cached = slot.lock().unwrap();
+            let mut streams = if let Some(s) = cached.as_ref() {
+                s.clone()
+            } else {
+                api::fallback(&id, cap)?
+            };
+            streams.select(cap);
+            *cached = Some(streams.clone());
             Ok(Data {
-                streams: Some(api::fallback(&id, cap)?),
+                streams: Some(streams),
                 ..Default::default()
             })
         });
@@ -444,11 +530,42 @@ impl App {
             let Some(n) = self.tabs.iter().position(|t| t.id == id) else {
                 continue;
             };
+            if matches!(kind, Job::RangeCheck) {
+                if result.is_err()
+                    && n == self.active
+                    && self.prefs.fallback
+                    && !self.tab().recovery_attempted
+                    && self
+                        .tab()
+                        .data
+                        .streams
+                        .as_ref()
+                        .is_some_and(|s| s.quality != "yt-dlp")
+                {
+                    self.current().recovery_attempted = true;
+                    if self.waiting_for_frame && self.tab().pos >= 60. {
+                        self.resolve_once();
+                    } else {
+                        self.prepare_recovery();
+                    }
+                }
+                continue;
+            }
             let t = &mut self.tabs[n];
             if matches!(kind, Job::Resolver) {
                 t.resolving = false;
                 if !t.busy {
                     t.backup = result.ok().and_then(|d| d.streams);
+                    // A seek may have started before the range rejection arrived.
+                    // Don't wait for FFmpeg to exhaust retries on a broken URL.
+                    if n == self.active
+                        && self.waiting_for_frame
+                        && t.pos >= 60.
+                        && t.backup.is_some()
+                        && self.prefs.fallback
+                    {
+                        self.resolve_once();
+                    }
                     continue;
                 }
             }
@@ -470,6 +587,7 @@ impl App {
                 }
             };
             match kind {
+                Job::RangeCheck => unreachable!(),
                 Job::Resolver => {
                     t.data.streams = d.streams;
                     if n == self.active {
@@ -539,6 +657,30 @@ impl App {
             }
         }
         if self.prefs.fallback
+            && self.player.is_some()
+            && !self.tab().checked_range
+            && !self.tab().paused
+            && self.tab().pos >= 0.25
+            && self.tab().data.duration > 60.
+            && let Some(s) = self
+                .tab()
+                .data
+                .streams
+                .clone()
+                .filter(|s| s.quality != "yt-dlp")
+        {
+            self.current().checked_range = true;
+            let fraction = if self.waiting_for_frame && self.tab().pos >= 60. {
+                self.tab().pos / self.tab().data.duration
+            } else {
+                0.75
+            };
+            self.request(Job::RangeCheck, move || {
+                anyhow::ensure!(!api::range_rejected(&s, fraction), "later range rejected");
+                Ok(Data::default())
+            });
+        }
+        if self.prefs.fallback
             && self.player.as_ref().is_some_and(Player::read_failed)
             && self
                 .tab()
@@ -568,6 +710,24 @@ impl App {
             if let Some(e) = err {
                 self.waiting_for_frame = false;
                 self.player = None;
+                if self.prefs.fallback
+                    && !self.tab().retried_resolved
+                    && self
+                        .tab()
+                        .data
+                        .streams
+                        .as_ref()
+                        .is_some_and(|s| s.quality == "yt-dlp")
+                    && (e.contains("opening media") || e.contains("reading stream"))
+                    && let Page::Watch(id) = self.tab().page.clone()
+                {
+                    self.current().retried_resolved = true;
+                    self.current().saved_resume = false;
+                    self.db.forget_resume(&id);
+                    self.resolved.retain(|(key, _, _)| key != &id);
+                    self.resolve_once();
+                    return;
+                }
                 if self.prefs.fallback
                     && self
                         .tab()

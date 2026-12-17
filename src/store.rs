@@ -119,8 +119,38 @@ impl Store {
         std::fs::rename(tmp, &self.path)?;
         Ok(())
     }
+    pub fn save_resume(&self, id: &str, s: &crate::api::Streams) -> Result<()> {
+        if let Some((sealed, until)) = crate::resume::seal(id, s) {
+            self.db.execute(
+                "INSERT OR REPLACE INTO cache(key,data,expires) VALUES('stream:'||?1,?2,?3)",
+                params![id, sealed, i64::try_from(until)?],
+            )?;
+            self.db.execute(
+                "DELETE FROM cache WHERE key LIKE 'stream:%' AND rowid NOT IN
+                (SELECT rowid FROM cache WHERE key LIKE 'stream:%' ORDER BY rowid DESC LIMIT 8)",
+                [],
+            )?;
+        }
+        Ok(())
+    }
+    pub fn resume_bytes(&self, id: &str) -> Option<Vec<u8>> {
+        self.db.query_row("SELECT data FROM cache WHERE key='stream:'||?1 AND expires>unixepoch() AND length(data)<=524288",[id],|row|row.get(0)).ok()
+    }
+    pub fn forget_resume(&self, id: &str) {
+        let _ = self
+            .db
+            .execute("DELETE FROM cache WHERE key='stream:'||?1", [id]);
+    }
+    pub fn clear_resume(&self) -> Result<()> {
+        self.db
+            .execute("DELETE FROM cache WHERE key LIKE 'stream:%'", [])?;
+        Ok(())
+    }
     pub fn clear_history(&self) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
         self.db.execute("DELETE FROM history", [])?;
+        self.clear_resume()?;
+        tx.commit()?;
         Ok(())
     }
     pub fn subscribed(&self, id: &str) -> bool {
@@ -315,7 +345,13 @@ mod tests {
         assert_eq!(db.position("a"), 25.);
         assert_eq!(db.position("b"), 0.);
         assert_eq!(db.items(&Page::Home)?.len(), 1);
+        db.db.execute(
+            "INSERT INTO cache VALUES('stream:a',x'0102',unixepoch()+60)",
+            [],
+        )?;
+        assert!(db.resume_bytes("a").is_some());
         db.clear_history()?;
+        assert!(db.resume_bytes("a").is_none());
         assert_eq!(db.position("a"), 0.);
         assert_eq!(db.items(&p)?.len(), 1);
         let mut prefs: Settings = serde_json::from_str(r#"{"volume":0.4}"#)?;
