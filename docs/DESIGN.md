@@ -12,11 +12,11 @@ Same family: translucent acrylic window, One Dark surfaces, `#e61924` accent, In
 | MUTED | `#abb2bfff` | secondary text, icons |
 | ACCENT | `#e61924ff` | focus ring, primary, selected markers |
 | MINT | `#98c379ff` | success |
-| BASE | `#1c202694` | window base (over acrylic) |
-| PANEL | `#1c20268a` | sidebar / secondary panels |
-| TOOLBAR | `#282c34b4` | top bars |
+| BASE | `#1c20267e` | window base (over acrylic) |
+| PANEL | `#1c202675` | sidebar / secondary panels |
+| TOOLBAR | `#282c34a1` | top bars |
 | TAB_ACTIVE | `#282c34c4` | active tab |
-| TAB_BAR | `#1c202680` | tab strip |
+| TAB_BAR | `#1c20266e` | tab strip |
 | TILE | `#2c313c80` | cards, inputs |
 | HOVER | `#353b48a0` | hover fill |
 | ACTIVE | `#3e4451b8` | selected fill |

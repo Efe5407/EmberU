@@ -25,6 +25,7 @@ pub struct Tab {
     pub busy: bool,
     pub loading_more: bool,
     pub pos: f64,
+    pub resolution: Option<u32>,
     pub paused: bool,
     pub related_error: String,
     pub recent: Vec<Item>,
@@ -94,6 +95,7 @@ pub struct App {
     pub last_volume: f32,
     pub seeking: Option<f64>,
     last_save: Instant,
+    pub save_after: Option<Instant>,
     pub sidebar: Spring,
     pub indicator: Spring,
     pub name: String,
@@ -129,6 +131,7 @@ impl App {
             last_volume: 0.65,
             seeking: None,
             last_save: Instant::now(),
+            save_after: None,
             sidebar: Spring {
                 value: width,
                 speed: 0.,
@@ -198,6 +201,17 @@ impl App {
         self.full = !self.full;
         self.ctx
             .send_viewport_cmd(ViewportCommand::Fullscreen(self.full))
+    }
+    pub fn set_quality(&mut self, resolution: Option<u32>) {
+        let cap = resolution.unwrap_or(self.prefs.quality);
+        let t = self.current();
+        t.resolution = resolution;
+        if t.data.streams.as_mut().is_some_and(|s| s.select(cap)) {
+            t.data.error.clear();
+            self.player = None;
+            self.seeking = None;
+            self.start();
+        }
     }
     pub fn start(&mut self) {
         let t = self.tab();
@@ -350,7 +364,7 @@ impl App {
         let Page::Watch(id) = self.tab().page.clone() else {
             return;
         };
-        let cap = self.prefs.quality;
+        let cap = self.tab().resolution.unwrap_or(self.prefs.quality);
         self.player = None;
         self.current().busy = true;
         self.current().paused = false;
@@ -422,7 +436,13 @@ impl App {
                 }
             }
         }
-        while let Ok((id, url, im)) = self.results.try_recv() {
+        for index in 0..2 {
+            let Ok((id, url, im)) = self.results.try_recv() else {
+                break;
+            };
+            if index == 1 {
+                self.ctx.request_repaint();
+            }
             self.pending.remove(&(id, url.clone()));
             if !self.tabs.iter().any(|t| t.id == id) {
                 continue;

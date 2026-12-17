@@ -11,12 +11,12 @@ pub const BODY: Color32 = rgba(0xd5dae3ff);
 pub const MUTED: Color32 = rgba(0xabb2bfff);
 pub const ACCENT: Color32 = rgba(0xe61924ff);
 pub const MINT: Color32 = rgba(0x98c379ff);
-pub const BASE: Color32 = rgba(0x1c202694);
-pub const PANEL: Color32 = rgba(0x1c20268a);
+pub const BASE: Color32 = rgba(0x1c20267e);
+pub const PANEL: Color32 = rgba(0x1c202675);
 pub const PANEL_FOCUS: Color32 = rgba(0xe6192488);
-pub const TAB_BAR: Color32 = rgba(0x1c202680);
+pub const TAB_BAR: Color32 = rgba(0x1c20266e);
 pub const TAB_ACTIVE: Color32 = rgba(0x282c34c4);
-pub const TOOLBAR: Color32 = rgba(0x282c34b4);
+pub const TOOLBAR: Color32 = rgba(0x282c34a1);
 
 pub const ACTIVE_LINE: Color32 = rgba(0x2c313c78);
 

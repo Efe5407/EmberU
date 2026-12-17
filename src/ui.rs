@@ -1116,7 +1116,16 @@ impl App {
                 .request_repaint_after(Duration::from_millis(2500).saturating_sub(start.elapsed()))
         }
         if prev != self.prefs {
-            self.check(self.db.save(&self.prefs));
+            self.save_after = Some(Instant::now() + Duration::from_millis(350));
+        }
+        if let Some(deadline) = self.save_after {
+            if deadline > Instant::now() {
+                self.ctx
+                    .request_repaint_after(deadline.saturating_duration_since(Instant::now()));
+            } else {
+                self.save_after = None;
+                self.check(self.db.save(&self.prefs));
+            }
         }
     }
 }
@@ -1163,6 +1172,13 @@ mod tests {
                 Page::Search("Rust".into(), Filters::default()),
             ] {
                 app.current().page = page.clone();
+                app.current().data.streams = matches!(page, Page::Watch(_)).then(|| api::Streams {
+                    video: String::new(),
+                    audio: None,
+                    quality: "test".into(),
+                    height: 720,
+                    choices: Default::default(),
+                });
                 app.current().data.items = (0..8)
                     .map(|n| Item {
                         id: n.to_string(),
@@ -1192,10 +1208,23 @@ mod tests {
                     let loading = ctx.run_ui(input.clone(), |ui| app.draw(ui));
                     assert_eq!(controls(&loading), controls(&out));
                     app.full = true;
-                    let fullscreen = ctx.run_ui(input, |ui| app.draw(ui));
+                    let fullscreen = ctx.run_ui(input.clone(), |ui| app.draw(ui));
                     let clock = controls(&fullscreen);
                     assert!((680.0..770.0).contains(&clock.y), "{clock:?}");
                     assert!(clock.x > 100. && clock.x < width - 100.);
+                    let quality_pos = |out: &FullOutput| {
+                        out.shapes
+                            .iter()
+                            .find_map(|s| match &s.shape {
+                                Shape::Text(t) if t.galley.text().contains("720p") => {
+                                    Some(t.pos + vec2(6., 6.))
+                                }
+                                _ => None,
+                            })
+                            .expect("quality selector")
+                    };
+                    assert!(quality_pos(&out).x > controls(&out).x + 85.);
+                    assert!(quality_pos(&fullscreen).x > clock.x + 85.);
                     app.full = false;
                     let volume = app.prefs.volume;
                     app.mute();

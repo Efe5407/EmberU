@@ -17,10 +17,37 @@ static HTTP: LazyLock<ureq::Agent> = LazyLock::new(|| {
 static WORKING: Mutex<&str> = Mutex::new("IOS");
 pub const CLIENTS: [&str; 4] = ["Auto", "IOS", "ANDROID", "WEB"];
 #[derive(Clone, Debug)]
+pub struct Rendition {
+    pub height: u32,
+    video: String,
+    audio: Option<String>,
+}
+#[derive(Clone, Debug)]
 pub struct Streams {
     pub video: String,
     pub audio: Option<String>,
     pub quality: String,
+    pub height: u32,
+    pub choices: std::sync::Arc<Vec<Rendition>>,
+}
+impl Streams {
+    pub fn select(&mut self, cap: u32) -> bool {
+        let Some(choice) = self
+            .choices
+            .iter()
+            .filter(|r| r.height <= cap)
+            .max_by_key(|r| r.height)
+        else {
+            return false;
+        };
+        if self.height == choice.height {
+            return false;
+        }
+        self.height = choice.height;
+        self.video = choice.video.clone();
+        self.audio = choice.audio.clone();
+        true
+    }
 }
 #[derive(Default, Debug)]
 pub struct Data {
@@ -371,23 +398,12 @@ fn accessible(url: &str, offset: u64) -> bool {
 fn streams(r: &V, cap: u32, client: &str) -> Option<Streams> {
     let height = |v: &V| v["height"].as_u64().unwrap_or_default() as u32;
     let sd = &r["streamingData"];
+    let mut choices = std::collections::BTreeMap::new();
+    let mut initial = None;
     for (key, dash) in [("formats", false), ("adaptiveFormats", true)] {
         let a = arr(&sd[key]);
-        let video = a
-            .iter()
-            .filter(|v| v["url"].is_string() && height(v) > 0 && height(v) <= cap)
-            .max_by_key(|v| {
-                (
-                    height(v),
-                    s(&v["mimeType"]).contains("avc1"),
-                    s(&v["mimeType"]).contains("vp9"),
-                    v["bitrate"].as_u64(),
-                )
-            });
-        let Some(video) = video else { continue };
-        let url = s(&video["url"]);
         let audio = if dash {
-            let sound = a
+            let Some(sound) = a
                 .iter()
                 .filter(|v| {
                     v["url"].is_string()
@@ -396,24 +412,61 @@ fn streams(r: &V, cap: u32, client: &str) -> Option<Streams> {
                         && v["isDrc"] != true
                         && !s(&v["mimeType"]).contains("iamf")
                 })
-                .max_by_key(|v| (s(&v["mimeType"]).contains("mp4a"), v["bitrate"].as_u64()))?;
+                .max_by_key(|v| (s(&v["mimeType"]).contains("mp4a"), v["bitrate"].as_u64()))
+            else {
+                continue;
+            };
             Some(s(&sound["url"]))
         } else {
             None
         };
+        let mut candidates: Vec<_> = a
+            .iter()
+            .filter(|v| {
+                height(v) > 0 && v["url"].as_str().is_some_and(|u| u.starts_with("https://"))
+            })
+            .collect();
+        candidates.sort_by_key(|v| {
+            let mime = s(&v["mimeType"]);
+            (
+                height(v),
+                mime.contains("avc1"),
+                mime.contains("vp9"),
+                v["bitrate"].as_u64(),
+            )
+        });
+        for v in candidates.iter().rev() {
+            choices.entry(height(v)).or_insert_with(|| Rendition {
+                height: height(v),
+                video: s(&v["url"]),
+                audio: audio.clone(),
+            });
+        }
+        if initial.is_some() {
+            continue;
+        }
+        let Some(video) = candidates.into_iter().rev().find(|v| height(v) <= cap) else {
+            continue;
+        };
+        let url = s(&video["url"]);
         let ok = std::thread::scope(|scope| {
             let sound = scope.spawn(|| audio.as_ref().is_none_or(|a| accessible(a, 0)));
             accessible(&url, 0) && sound.join().unwrap_or(false)
         });
         if ok {
-            return Some(Streams {
-                video: url,
-                audio,
-                quality: format!("{}p · {client}", height(video)),
-            });
+            initial = Some((url, audio, height(video)));
+        } else {
+            choices.remove(&height(video));
         }
     }
-    None
+    let (video, audio, height) = initial?;
+    Some(Streams {
+        video,
+        audio,
+        height,
+        quality: client.into(),
+        choices: std::sync::Arc::new(choices.into_values().rev().collect()),
+    })
 }
 pub fn fallback(id: &str, cap: u32) -> Result<Streams> {
     use std::os::windows::process::CommandExt;
@@ -438,22 +491,66 @@ pub fn fallback(id: &str, cap: u32) -> Result<Streams> {
             "node",
             "--match-filter",
             "!is_live & !was_live",
-            "-g",
+            "--dump-json",
             "-f",
             &format!("bv[height<={cap}][vcodec^=avc1]+ba[acodec^=mp4a]/bv[height<={cap}]+ba/b[height<={cap}]"),
             &format!("https://www.youtube.com/watch?v={id}"),
         ])
         .output()
         .context("Cannot launch yt-dlp.exe")?;
-    let text = String::from_utf8(output.stdout)?;
-    let mut lines = text.lines().filter(|x| x.starts_with("https://"));
-    let video = lines
-        .next()
-        .context("No playable formats from yt-dlp")?
-        .into();
+    let info: V =
+        serde_json::from_slice(&output.stdout).context("No playable formats from yt-dlp")?;
+    let selected = arr(&info["requested_formats"]);
+    let url = |v: &V| {
+        v["url"]
+            .as_str()
+            .filter(|u| u.starts_with("https://"))
+            .map(str::to_owned)
+    };
+    let video = url(selected.first().unwrap_or(&info)).context("Missing stream URL")?;
+    let audio = selected.get(1).and_then(url);
+    let height = info["height"]
+        .as_u64()
+        .context("Missing video resolution")? as u32;
+    let mut choices = std::collections::BTreeMap::new();
+    for f in arr(&info["formats"]) {
+        if f["protocol"] != "https" || f["vcodec"] == "none" {
+            continue;
+        }
+        let (Some(h), Some(video)) = (f["height"].as_u64(), url(f)) else {
+            continue;
+        };
+        let sound = if f["acodec"] == "none" {
+            if audio.is_none() {
+                continue;
+            }
+            audio.clone()
+        } else {
+            None
+        };
+        let h = h as u32;
+        choices.insert(
+            h,
+            Rendition {
+                height: h,
+                video,
+                audio: sound,
+            },
+        );
+    }
+    choices.insert(
+        height,
+        Rendition {
+            height,
+            video: video.clone(),
+            audio: audio.clone(),
+        },
+    );
     Ok(Streams {
         video,
-        audio: lines.next().map(String::from),
+        audio,
+        height,
+        choices: std::sync::Arc::new(choices.into_values().rev().collect()),
         quality: "yt-dlp".into(),
     })
 }

@@ -27,7 +27,7 @@ fn window_backdrop(cc: &eframe::CreationContext<'_>) -> Backdrop {
     if unsafe { DwmExtendFrameIntoClientArea(win.hwnd.get() as _, &margins) } < 0 {
         return Backdrop::Solid;
     }
-    if window_vibrancy::apply_acrylic(cc, Some((28, 32, 38, 22))).is_ok() {
+    if window_vibrancy::apply_acrylic(cc, Some((28, 32, 38, 16))).is_ok() {
         Backdrop::Acrylic
     } else if window_vibrancy::apply_mica(cc, Some(true)).is_ok() {
         Backdrop::Mica

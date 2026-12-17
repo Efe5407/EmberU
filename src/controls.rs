@@ -132,6 +132,7 @@ impl App {
                 .0
         };
         let visible = !full
+            || Popup::is_any_open(ui.ctx())
             || self.tab().paused
             || self.frame.is_none()
             || self.seeking.is_some()
@@ -275,11 +276,46 @@ impl App {
                             self.toggle_full()
                         }
                         ui.add_space(9.);
-                        if w > 610.
-                            && let Some(s) = &self.tab().data.streams
-                        {
-                            ui.label(txt(&s.quality, 12., MUTED));
-                            ui.add_space(12.);
+                        if let Some(s) = &self.tab().data.streams {
+                            let choices = s.choices.clone();
+                            let height = s.height;
+                            let chosen = self.tab().resolution;
+                            let mut next = chosen;
+                            let label = if chosen.is_none() && w > 610. {
+                                format!("Auto · {height}p")
+                            } else {
+                                format!("{height}p")
+                            };
+                            ui.add_enabled_ui(!self.tab().busy, |ui| {
+                                ui.menu_button(txt(&label, 13., WHITE), |ui| {
+                                    ui.set_min_width(145.);
+                                    ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
+                                        cap(ui, "QUALITY");
+                                        if ui.selectable_value(&mut next, None, "Auto").clicked() {
+                                            ui.close()
+                                        }
+                                        ui.separator();
+                                        for r in choices.iter() {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut next,
+                                                    Some(r.height),
+                                                    format!("{}p", r.height),
+                                                )
+                                                .clicked()
+                                            {
+                                                ui.close()
+                                            }
+                                        }
+                                    });
+                                })
+                                .response
+                                .on_hover_text("Video quality");
+                            });
+                            if next != chosen {
+                                self.set_quality(next)
+                            }
+                            ui.add_space(8.);
                         }
                         let (r, response) = ui.allocate_exact_size(
                             vec2(if w > 590. { 100. } else { 64. }, 32.),
