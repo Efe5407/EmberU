@@ -107,6 +107,7 @@ fn resolve_slot(slot: &StreamSlot, id: &str, cap: u32, retry: bool) -> Result<ap
     Ok(streams)
 }
 pub struct App {
+    pub downloads: crate::downloads::Downloads,
     pub extra: crate::polish::Extra,
     resolved: VecDeque<(String, Instant, StreamSlot)>,
     pub ctx: Context,
@@ -149,6 +150,7 @@ impl App {
         let (images, results) = mpsc::channel();
         let width = if prefs.sidebar { 232. } else { 0. };
         let mut a = Self {
+            downloads: Default::default(),
             extra: Default::default(),
             resolved: Default::default(),
             ctx,
@@ -520,6 +522,17 @@ impl App {
         self.refresh_local();
         self.current().busy = true;
         match p {
+            Page::Offline(name) => {
+                self.current().busy = false;
+                match crate::downloads::local(&name) {
+                    Ok(streams) => {
+                        self.current().data.title = name.trim_end_matches(".mp4").to_owned();
+                        self.current().data.streams = Some(streams);
+                        self.start();
+                    }
+                    Err(e) => self.current().data.error = e.to_string(),
+                }
+            }
             Page::Watch(id) => {
                 let (position, height) = if self.prefs.remember {
                     self.db.resume_point(&id)
@@ -652,6 +665,9 @@ impl App {
     }
 
     pub fn drain(&mut self) {
+        if let Some(msg) = self.downloads.tick(&self.ctx) {
+            self.notify(msg);
+        }
         if let Some(due) = self.extra.skip_deadline {
             if due <= Instant::now() {
                 self.extra.skip_deadline = None;
@@ -677,7 +693,7 @@ impl App {
                         .data
                         .streams
                         .as_ref()
-                        .is_some_and(|s| s.quality != "yt-dlp")
+                        .is_some_and(|s| s.quality != "yt-dlp" && s.quality != "local")
                 {
                     self.current().recovery_attempted = true;
                     if self.waiting_for_frame && self.tab().pos >= 60. {
@@ -820,7 +836,7 @@ impl App {
                 .data
                 .streams
                 .clone()
-                .filter(|s| s.quality != "yt-dlp")
+                .filter(|s| s.quality != "yt-dlp" && s.quality != "local")
         {
             self.current().checked_range = true;
             let fraction = if self.waiting_for_frame && self.tab().pos >= 60. {
@@ -840,7 +856,7 @@ impl App {
                 .data
                 .streams
                 .as_ref()
-                .is_some_and(|s| s.quality != "yt-dlp")
+                .is_some_and(|s| s.quality != "yt-dlp" && s.quality != "local")
             && !self.tab().recovery_attempted
         {
             self.current().recovery_attempted = true;
@@ -909,7 +925,7 @@ impl App {
                         .data
                         .streams
                         .as_ref()
-                        .is_some_and(|s| s.quality != "yt-dlp")
+                        .is_some_and(|s| s.quality != "yt-dlp" && s.quality != "local")
                     && ["opening media", "reading stream", "403", "Forbidden"]
                         .iter()
                         .any(|reason| e.contains(reason))

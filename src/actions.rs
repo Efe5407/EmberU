@@ -1,4 +1,20 @@
 impl App {
+    pub fn download_button(&mut self, ui: &mut Ui, i: &Item) {
+        let cap = self
+            .tab()
+            .resolution
+            .filter(|_| self.tab().page == i.page())
+            .unwrap_or(self.prefs.quality);
+        if ui
+            .button("Download")
+            .on_hover_text(format!("Save MP4 up to {cap}p in Downloads / Ember"))
+            .clicked()
+        {
+            let message = self.downloads.enqueue(i, cap);
+            self.notify(message);
+            ui.ctx().request_repaint();
+        }
+    }
     pub fn check_updates(&mut self) {
         if self.extra.updates.is_some() {
             return;
@@ -33,6 +49,7 @@ impl App {
         if i.is_channel {
             return false;
         }
+        self.download_button(ui, i);
         if ui.button("Add to queue").clicked() {
             self.extra.queue.push_back(i.clone());
             self.notify("Added to queue");

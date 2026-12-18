@@ -38,7 +38,8 @@ function Install-ResolverFiles($Folder) {
 }
 Install-ResolverFiles target
 
-$dlls = 'avcodec-63','avformat-63','avutil-61','swresample-7','swscale-10'
+$dlls = 'avcodec-63','avformat-63','avutil-61','swresample-7','swscale-10','avdevice-63','avfilter-12'
+Copy-Item target/ffmpeg/bin/ffmpeg.exe target/release
 foreach ($name in $dlls) {
     $source = "target/ffmpeg/bin/$name.dll"
     $local = "target/release/$name.dll"
@@ -72,6 +73,7 @@ $archive = "target/$Package-Windows-x64.zip"
 New-Item -ItemType Directory -Force $dest | Out-Null
 foreach ($name in $dlls) { Copy-Item "target/release/$name.dll" $dest }
 Install-ResolverFiles $dest
+Copy-Item target/ffmpeg/bin/ffmpeg.exe $dest
 Copy-Item target/release/ember.exe, LICENSE, NOTICE, LICENSE-UnityManual.txt, README.md $dest
 New-Item -ItemType Directory -Force "$dest/docs" | Out-Null
 Copy-Item docs/icon.png, docs/RELEASING.md "$dest/docs"
@@ -82,6 +84,7 @@ Copy-Item target/yt-dlp-LICENSE.txt "$dest/LICENSE-yt-dlp-source.txt"
 # Only archive files from the manifest, even if the output folder contains local files.
 $files = @('ember.exe','LICENSE','NOTICE','LICENSE-UnityManual.txt','README.md','docs/icon.png','docs/RELEASING.md','CONTRIBUTING.md','SECURITY.md','LICENSE-FFmpeg.txt','LICENSE-yt-dlp-source.txt','THIRD-PARTY.txt')
 $files += $dlls | ForEach-Object { "$_.dll" }
+$files += 'ffmpeg.exe'
 $resolverFiles = tar.exe -tf target/yt-dlp_win.zip
 if ($LASTEXITCODE) { throw 'Could not read the resolver manifest' }
 $files += $resolverFiles | Where-Object { !$_.EndsWith('/') } | ForEach-Object { "resolver/$_" }

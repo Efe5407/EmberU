@@ -9,6 +9,7 @@ description = "Native Windows video player with a local YouTube library"
 repository = "https://github.com/Jisakai/Ember"
 
 [dependencies]
+directories = "6"
 ffmpeg-next = { version = "9.1", default-features = false, features = ["codec","format","software-scaling","software-resampling"] }
 cpal = "0.16"
 ureq = { version = "3", features = ["json"] }

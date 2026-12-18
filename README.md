@@ -67,7 +67,13 @@ If a saved link is missing, Ember can prepare the most recent unfinished video i
 
 For videos that previously needed recovery, Ember remembers the working resolution with the history entry. A direct open can start finding replacement links while it loads the video details.
 
-With automatic recovery enabled, Ember can reuse replacement streams for recent videos. When saving history is also enabled, Ember stores Windows-protected playback links for up to eight unfinished videos in the local library. The links are usable for up to two hours per save or until shortly before their server expiration, whichever comes first. No video files are saved. Clearing history or disabling either option removes the stored links. Expired links are ignored and purged when the app starts.
+With automatic recovery enabled, Ember can reuse replacement streams for recent videos. When saving history is also enabled, Ember stores Windows-protected playback links for up to eight unfinished videos in the local library. The links are usable for up to two hours per save or until shortly before their server expiration, whichever comes first. The resume cache stores no video files. Clearing history or disabling either option removes the stored links. Expired links are ignored and purged when the app starts.
+
+## Downloads
+
+Select **Download** under a video or in a video card’s right-click menu. Ember queues one video at a time and requests an MP4 up to the selected quality. Only download videos you have permission to save. Some videos may be unavailable. The download action runs the bundled yt-dlp and FFmpeg tools independently of automatic playback recovery.
+
+Open **Library → Downloads** to see progress, cancel a transfer, retry a failure or play a saved MP4 directly in Ember. **Open folder** shows the files in your Windows Downloads folder under Ember. Keep Ember open until downloads finish. Completed files stay on disk after you close the app. Unfinished transfers can leave data in the .partial subfolder. Use **Refresh** after moving files.
 
 ## Desktop and player controls
 

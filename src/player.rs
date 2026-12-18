@@ -79,7 +79,8 @@ impl Player {
                 duration,
             }),
         });
-        let resolved = streams.quality == "yt-dlp";
+        let local = streams.quality == "local";
+        let resolved = streams.quality == "yt-dlp" || local;
         for kind in [Type::Audio, Type::Video] {
             let sh = shared.clone();
             let url = if kind == Type::Video {
@@ -91,7 +92,7 @@ impl Player {
                     .unwrap_or_else(|| streams.video.clone())
             };
             thread::spawn(move || {
-                if let Err(e) = decode(&sh, &url, kind, position, resolved) {
+                if let Err(e) = decode(&sh, &url, kind, position, resolved, local) {
                     sh.fail(format!("{kind:?} · {e:#}"))
                 }
             });
@@ -211,7 +212,14 @@ fn prefetch(
     });
     Packets { rx, bytes }
 }
-fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64, resolved: bool) -> Result<()> {
+fn decode(
+    sh: &Arc<Shared>,
+    url: &str,
+    kind: Type,
+    start: f64,
+    resolved: bool,
+    local: bool,
+) -> Result<()> {
     ff::init()?;
     let weak = Arc::downgrade(sh);
     let mut opts = ff::Dictionary::new();
@@ -227,7 +235,12 @@ fn decode(sh: &Arc<Shared>, url: &str, kind: Type, start: f64, resolved: bool) -
     opts.set("initial_request_size", "262144");
     opts.set("multiple_requests", "1");
     opts.set("rw_timeout", "12000000");
-    opts.set("protocol_whitelist", "https,tls,tcp,crypto");
+    if local {
+        opts.set("protocol_whitelist", "file");
+        opts.set("format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2");
+    } else {
+        opts.set("protocol_whitelist", "https,tls,tcp,crypto");
+    }
     let mut input = format::input_with_interrupt_and_dictionary(
         url,
         move || weak.upgrade().is_none_or(|s| s.stop.load(Relaxed)),

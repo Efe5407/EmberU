@@ -1079,6 +1079,7 @@ dependencies = [
  "arboard",
  "base64 0.22.1",
  "cpal",
+ "directories",
  "eframe",
  "fastframe-fonts",
  "fastframe-ui",

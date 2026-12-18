@@ -115,7 +115,9 @@ impl App {
         if self.full && key(Modifiers::NONE, Key::Escape) {
             self.toggle_full()
         }
-        if !ctx.egui_wants_keyboard_input() && matches!(self.tab().page, Page::Watch(_)) {
+        if !ctx.egui_wants_keyboard_input()
+            && matches!(self.tab().page, Page::Watch(_) | Page::Offline(_))
+        {
             if key(Modifiers::NONE, Key::T) {
                 self.extra.theater = !self.extra.theater;
             }
@@ -203,6 +205,7 @@ impl App {
                         ("search", Page::Search(String::new(), Filters::default())),
                         ("channels", Page::Subscriptions),
                         ("save", Page::Playlists),
+                        ("download", Page::Downloads),
                         ("history", Page::History),
                     ] {
                         if p == Page::Subscriptions {
@@ -1086,11 +1089,18 @@ ui.horizontal_wrapped(|ui|{ui.label("Speed");for speed in [0.5,0.75,1.,1.25,1.5,
     fn content(&mut self, ui: &mut Ui) {
         let colors = Palette::for_ui(ui);
         let page = self.tab().page.clone();
+        if page == Page::Downloads {
+            heading(ui, "Downloads");
+            if let Some(name) = self.downloads.show(ui) {
+                self.open(Page::Offline(name), false);
+            }
+            return;
+        }
         if page == Page::Settings {
             self.preferences(ui);
             return;
         }
-        if matches!(page, Page::Watch(_)) {
+        if matches!(page, Page::Watch(_) | Page::Offline(_)) {
             self.watch(ui);
             return;
         }
@@ -1458,7 +1468,8 @@ ui.horizontal_wrapped(|ui|{ui.label("Speed");for speed in [0.5,0.75,1.,1.25,1.5,
                 self.play_pause();
                 ui.close()
             }
-            if ui.button("Copy link at current time").clicked() {
+            if !self.tab().page.url().is_empty() && ui.button("Copy link at current time").clicked()
+            {
                 ui.ctx().copy_text(format!(
                     "{}&t={}s",
                     self.tab().page.url(),
@@ -1481,7 +1492,7 @@ ui.horizontal_wrapped(|ui|{ui.label("Speed");for speed in [0.5,0.75,1.,1.25,1.5,
             if let Some(i) = self.tab().data.video.clone() {
                 self.item_menu(ui, &i, None);
             }
-            if ui.button("Copy video link").clicked() {
+            if !self.tab().page.url().is_empty() && ui.button("Copy video link").clicked() {
                 ui.ctx().copy_text(self.tab().page.url());
                 ui.close()
             }
@@ -1505,6 +1516,16 @@ ui.horizontal_wrapped(|ui|{ui.label("Speed");for speed in [0.5,0.75,1.,1.25,1.5,
             self.ctx.request_repaint_after(Duration::from_millis(265));
         }
         self.controls(ui, r);
+        if matches!(self.tab().page, Page::Offline(_)) {
+            if !self.full && !self.extra.pip {
+                ui.add_space(12.);
+                heading(ui, self.tab().title());
+                if ui.button("Back to Downloads").clicked() {
+                    self.open(Page::Downloads, false);
+                }
+            }
+            return;
+        }
         if self.full || self.extra.pip {
             return;
         }
@@ -1539,7 +1560,7 @@ ui.horizontal_wrapped(|ui|{ui.label("Speed");for speed in [0.5,0.75,1.,1.25,1.5,
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     let avatar = self.channel_avatar(ui, &video.channel);
-                    let max_name = (ui.available_width() - 244.).max(60.);
+                    let max_name = (ui.available_width() - 351.).max(60.);
                     let name = ui.add_sized(
                         [
                             max_name.min(
@@ -1582,6 +1603,7 @@ ui.horizontal_wrapped(|ui|{ui.label("Speed");for speed in [0.5,0.75,1.,1.25,1.5,
                     if ui.button("Save to playlist").clicked() {
                         self.save_menu = !self.save_menu;
                     }
+                    self.download_button(ui, &video);
                 },
             );
             if let Some(new) = open_channel {
@@ -2059,6 +2081,7 @@ mod tests {
             for page in [
                 Page::Settings,
                 Page::Playlists,
+                Page::Downloads,
                 Page::History,
                 Page::Home,
                 Page::Watch("sample".into()),

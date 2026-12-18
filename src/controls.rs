@@ -369,7 +369,9 @@ impl App {
                         if w < 485. {
                             return;
                         }
-                        if let Some(s) = &self.tab().data.streams {
+                        if let Some(s) = &self.tab().data.streams
+                            && s.quality != "local"
+                        {
                             let choices = s.choices.clone();
                             let height = s.height;
                             let chosen = self.tab().resolution;
