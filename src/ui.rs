@@ -1572,12 +1572,14 @@ ui.horizontal_wrapped(|ui|{ui.label("Speed");for speed in [0.5,0.75,1.,1.25,1.5,
         ui.add_space(15.);
         if !self.full
             && !self.tab().busy
+            && !self.tab().data.error.is_empty()
+            && self.tab().data.video.is_some()
             && self
                 .tab()
                 .data
                 .streams
                 .as_ref()
-                .is_some_and(|s| s.quality != "yt-dlp" && !self.tab().data.error.is_empty())
+                .is_none_or(|s| s.quality != "yt-dlp")
         {
             ui.horizontal_wrapped(|ui| {
                 ui.label(txt(
@@ -1586,6 +1588,10 @@ ui.horizontal_wrapped(|ui|{ui.label("Speed");for speed in [0.5,0.75,1.,1.25,1.5,
                     colors.body,
                 ));
                 if ui.button("Use yt-dlp for this video").clicked() {
+                    self.resolve_once()
+                }
+                if !self.prefs.fallback && ui.button("Always recover automatically").clicked() {
+                    self.prefs.fallback = true;
                     self.resolve_once()
                 }
             });

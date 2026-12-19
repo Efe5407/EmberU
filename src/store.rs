@@ -61,7 +61,7 @@ impl Default for Settings {
             light: false,
             solid: false,
             remember: true,
-            fallback: false,
+            fallback: true,
             prepare_recent: true,
             borderless_video: true,
             client: "Auto".into(),

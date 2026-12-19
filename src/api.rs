@@ -626,25 +626,6 @@ fn accessible(url: &str, offset: u64) -> bool {
                         .is_some_and(|x| x.as_bytes().starts_with(b"text/"))
             })
 }
-fn stream_accessible(url: &str) -> bool {
-    if !accessible(url, 0) {
-        return false;
-    }
-    // Verify a mid-stream range as well: YouTube often allows bytes=0-1023 on
-    // restricted client URLs while rejecting later seek ranges with 403.
-    let mid = url::Url::parse(url)
-        .ok()
-        .and_then(|u| {
-            u.query_pairs()
-                .find(|(k, _)| k == "clen")?
-                .1
-                .parse::<u64>()
-                .ok()
-        })
-        .filter(|&n| n > 4096)
-        .map(|n| (n / 2).min(n - 1024));
-    mid.is_none_or(|offset| accessible(url, offset))
-}
 fn audio_track_matches_lang(track_id: &str, lang: &str) -> bool {
     if lang.is_empty() {
         return false;
@@ -844,8 +825,8 @@ fn streams(r: &V, cap: u32, client: &str, audio_lang: &str) -> Option<Streams> {
         };
         let url = s(&video["url"]);
         let ok = std::thread::scope(|scope| {
-            let sound = scope.spawn(|| audio.as_ref().is_none_or(|a| stream_accessible(a)));
-            stream_accessible(&url) && sound.join().unwrap_or(false)
+            let sound = scope.spawn(|| audio.as_ref().is_none_or(|a| accessible(a, 0)));
+            accessible(&url, 0) && sound.join().unwrap_or(false)
         });
         if ok {
             initial = Some((url, audio, height(video)));
