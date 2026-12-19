@@ -731,6 +731,20 @@ pub fn ytdlp_audio_selector(audio_lang: &str, m4a_only: bool) -> String {
 fn ytdlp_url_ok(url: &str) -> bool {
     accessible(url, 0) && !url_range_rejected(url, 0.5)
 }
+// YouTube TVHTML5 URLs frequently return 403 for the first ~1.5-2.5s after
+// yt-dlp resolves them before flipping to 206 OK. Wait briefly for the top
+// candidate to activate instead of burning through lower resolutions.
+fn wait_for_ytdlp_url(url: &str, max_attempts: usize) -> bool {
+    for attempt in 0..max_attempts {
+        if ytdlp_url_ok(url) {
+            return true;
+        }
+        if attempt + 1 < max_attempts {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+    false
+}
 fn ranked_ytdlp_audio(formats: &[V], audio_lang: &str) -> Vec<String> {
     let want_dub = !audio_lang.is_empty() && audio_lang != "original";
     let mut candidates: Vec<&V> = formats
@@ -916,21 +930,27 @@ fn resolve_with(id: &str, cap: u32, extractor: &str, audio_lang: &str) -> Result
             .map(str::to_owned)
     };
     let formats = arr(&info["formats"]);
-    // YouTube CDNs intermittently return 403 on individual format URLs even
-    // immediately after resolution. Probe ranked candidates and pick the first
-    // audio and video URLs that return 206 at both start and mid-stream.
+    // Wait briefly for YouTube's TVHTML5 CDN activation window (~1.5-2.5s) on
+    // the top candidate before falling back to alternate codecs or resolutions.
     let mut audio_candidates = ranked_ytdlp_audio(formats, audio_lang);
     if let Some(sel_audio) = selected.get(1).and_then(url)
         && !audio_candidates.contains(&sel_audio)
     {
         audio_candidates.push(sel_audio);
     }
-    let audio = audio_candidates
-        .iter()
-        .take(5)
-        .find(|u| ytdlp_url_ok(u))
-        .cloned()
-        .or_else(|| audio_candidates.into_iter().next());
+    let audio = if let Some(first) = audio_candidates.first()
+        && wait_for_ytdlp_url(first, 8)
+    {
+        Some(first.clone())
+    } else {
+        audio_candidates
+            .iter()
+            .skip(1)
+            .take(4)
+            .find(|u| ytdlp_url_ok(u))
+            .cloned()
+            .or_else(|| audio_candidates.into_iter().next())
+    };
 
     let mut video_candidates: Vec<((u32, bool, bool, u64), u32, String, Option<String>)> =
         Vec::new();
@@ -961,19 +981,27 @@ fn resolve_with(id: &str, cap: u32, extractor: &str, audio_lang: &str) -> Result
     }
     video_candidates.sort_by(|a, b| b.0.cmp(&a.0));
 
-    let picked = video_candidates
-        .iter()
-        .filter(|(_, h, _, _)| *h <= cap)
-        .take(10)
-        .find(|(_, _, v_url, _)| ytdlp_url_ok(v_url))
-        .map(|(_, h, v_url, sound)| (*h, v_url.clone(), sound.clone()));
+    let picked = if let Some((_, h, v_url, sound)) =
+        video_candidates.iter().find(|(_, h, _, _)| *h <= cap)
+        && wait_for_ytdlp_url(v_url, 10)
+    {
+        Some((*h, v_url.clone(), sound.clone()))
+    } else {
+        video_candidates
+            .iter()
+            .filter(|(_, h, _, _)| *h <= cap)
+            .skip(1)
+            .take(8)
+            .find(|(_, _, v_url, _)| ytdlp_url_ok(v_url))
+            .map(|(_, h, v_url, sound)| (*h, v_url.clone(), sound.clone()))
+    };
 
     let (height, video, final_audio) = if let Some(found) = picked {
         found
     } else {
         let fallback_v = url(selected.first().unwrap_or(&info)).context("Missing stream URL")?;
         ensure!(
-            accessible(&fallback_v, 0),
+            wait_for_ytdlp_url(&fallback_v, 4),
             "YouTube rejected all resolved video formats (403)"
         );
         let h = info["height"]

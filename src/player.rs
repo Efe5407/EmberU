@@ -222,31 +222,56 @@ fn decode(
 ) -> Result<()> {
     ff::init()?;
     let weak = Arc::downgrade(sh);
-    let mut opts = ff::Dictionary::new();
-    // Media servers can reject open-ended byte ranges. Keep requests bounded.
-    opts.set(
-        "request_size",
-        if resolved && kind == Type::Video {
-            "2097152"
+    let make_opts = || {
+        let mut opts = ff::Dictionary::new();
+        // Media servers can reject open-ended byte ranges. Keep requests bounded.
+        opts.set(
+            "request_size",
+            if resolved && kind == Type::Video {
+                "2097152"
+            } else {
+                "262144"
+            },
+        );
+        opts.set("initial_request_size", "262144");
+        opts.set("multiple_requests", "1");
+        opts.set("rw_timeout", "12000000");
+        if local {
+            opts.set("protocol_whitelist", "file");
+            opts.set("format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2");
         } else {
-            "262144"
-        },
-    );
-    opts.set("initial_request_size", "262144");
-    opts.set("multiple_requests", "1");
-    opts.set("rw_timeout", "12000000");
-    if local {
-        opts.set("protocol_whitelist", "file");
-        opts.set("format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2");
-    } else {
-        opts.set("protocol_whitelist", "https,tls,tcp,crypto");
-    }
-    let mut input = format::input_with_interrupt_and_dictionary(
-        url,
-        move || weak.upgrade().is_none_or(|s| s.stop.load(Relaxed)),
-        opts,
-    )
-    .context("opening media")?;
+            opts.set("protocol_whitelist", "https,tls,tcp,crypto");
+        }
+        opts
+    };
+    let mut input = {
+        let mut last = None;
+        let max_tries = if resolved && !local { 2 } else { 1 };
+        let mut opened = None;
+        for attempt in 0..max_tries {
+            let w = weak.clone();
+            match format::input_with_interrupt_and_dictionary(
+                url,
+                move || w.upgrade().is_none_or(|s| s.stop.load(Relaxed)),
+                make_opts(),
+            ) {
+                Ok(i) => {
+                    opened = Some(i);
+                    break;
+                }
+                Err(e) => {
+                    last = Some(e);
+                    if attempt + 1 < max_tries && !sh.stop.load(Relaxed) {
+                        thread::sleep(Duration::from_millis(800));
+                    }
+                }
+            }
+        }
+        match opened {
+            Some(i) => i,
+            None => return Err(last.unwrap()).context("opening media"),
+        }
+    };
     let stream = input.streams().best(kind).context("missing stream")?;
     let index = stream.index();
     let tb = f64::from(stream.time_base());

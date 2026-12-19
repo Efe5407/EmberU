@@ -376,7 +376,7 @@ impl App {
     }
     pub fn start_seek(&mut self) {
         if self.prefs.fallback
-            && (self.tab().backup.is_some() || (self.tab().resolving && self.tab().pos >= 60.))
+            && (self.tab().backup.is_some() || (self.tab().resolving && self.tab().pos >= 15.))
         {
             self.resolve_once()
         } else {
@@ -662,12 +662,8 @@ impl App {
         }
         t.data.error.clear();
         if let Some(mut streams) = t.backup.take() {
-            if let Some(cap) = t
-                .resolution
-                .or_else(|| t.data.streams.as_ref().map(|s| s.height))
-            {
-                streams.select(cap);
-            }
+            let cap = t.resolution.unwrap_or(self.prefs.quality);
+            streams.select(cap);
             t.data.streams = Some(streams);
             self.start();
             return;
@@ -682,12 +678,9 @@ impl App {
         let Page::Watch(id) = self.tab().page.clone() else {
             return;
         };
-        // Recovery shouldn't silently raise the bitrate of a playing video.
-        let cap = self
-            .tab()
-            .resolution
-            .or_else(|| self.tab().data.streams.as_ref().map(|s| s.height))
-            .unwrap_or(self.prefs.quality);
+        // Use the user's selected quality or Auto limit so a degraded stream
+        // never traps recovery at a lower resolution like 240p.
+        let cap = self.tab().resolution.unwrap_or(self.prefs.quality);
         self.current().resolving = true;
         let slot = self.stream_slot(&id);
         // While direct playback is still buffered we have time for the full
@@ -769,7 +762,7 @@ impl App {
                         .is_some_and(|s| s.quality != "yt-dlp" && s.quality != "local")
                 {
                     self.current().recovery_attempted = true;
-                    if self.waiting_for_frame && self.tab().pos >= 60. {
+                    if self.waiting_for_frame && self.tab().pos >= 15. {
                         self.resolve_once();
                     } else {
                         self.prepare_recovery();
@@ -806,7 +799,7 @@ impl App {
                     // Don't wait for FFmpeg to exhaust retries on a broken URL.
                     if n == self.active
                         && self.waiting_for_frame
-                        && t.pos >= 60.
+                        && t.pos >= 15.
                         && t.backup.is_some()
                         && self.prefs.fallback
                     {
@@ -931,7 +924,7 @@ impl App {
             && self.player.is_some()
             && !self.tab().checked_range
             && !self.tab().paused
-            && self.tab().data.duration > 60.
+            && self.tab().data.duration > 15.
             && let Some(s) = self
                 .tab()
                 .data
@@ -940,7 +933,7 @@ impl App {
                 .filter(|s| s.quality != "yt-dlp" && s.quality != "local")
         {
             self.current().checked_range = true;
-            let fraction = if self.waiting_for_frame && self.tab().pos >= 60. {
+            let fraction = if self.waiting_for_frame && self.tab().pos >= 15. {
                 self.tab().pos / self.tab().data.duration
             } else {
                 0.75
