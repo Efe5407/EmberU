@@ -1,5 +1,5 @@
 use crate::{model::*, store::Undo};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use eframe::egui::*;
 use std::{
     collections::VecDeque,
