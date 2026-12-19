@@ -36,6 +36,7 @@ pub struct Tab {
     pub home_stale: bool,
     checked_range: bool,
     retried_resolved: bool,
+    resolved_retries: u8,
     last_resolved_retry: Option<Instant>,
     last_direct_retry: Option<Instant>,
     saved_resume: bool,
@@ -1004,7 +1005,7 @@ impl App {
                 let stream_error = ["opening media", "reading stream", "403", "Forbidden"]
                     .iter()
                     .any(|reason| e.contains(reason));
-                let can_retry_resolved = !self.tab().retried_resolved
+                let can_retry_resolved = self.tab().resolved_retries < 2
                     || self
                         .tab()
                         .last_resolved_retry
@@ -1019,7 +1020,15 @@ impl App {
                     && stream_error
                     && let Page::Watch(id) = self.tab().page.clone()
                 {
+                    if self
+                        .tab()
+                        .last_resolved_retry
+                        .is_some_and(|at| at.elapsed().as_secs() >= 15)
+                    {
+                        self.current().resolved_retries = 0;
+                    }
                     self.current().retried_resolved = true;
+                    self.current().resolved_retries += 1;
                     self.current().last_resolved_retry = Some(Instant::now());
                     self.current().saved_resume = false;
                     self.db.forget_resume(&id);
