@@ -656,13 +656,14 @@ impl App {
     }
     pub fn resolve_once(&mut self) {
         self.player = None;
+        let default_quality = self.prefs.quality;
         let t = self.current();
         if !t.data.error.is_empty() {
             t.paused = false;
         }
         t.data.error.clear();
         if let Some(mut streams) = t.backup.take() {
-            let cap = t.resolution.unwrap_or(self.prefs.quality);
+            let cap = t.resolution.unwrap_or(default_quality);
             streams.select(cap);
             t.data.streams = Some(streams);
             self.start();
