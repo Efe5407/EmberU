@@ -518,7 +518,7 @@ mod tests {
     #[test]
     #[ignore = "uses YouTube and the default WASAPI device at zero volume"]
     fn live_playback() -> Result<()> {
-        let data = crate::api::watch("aqz-KE-bpKQ", 720, "Auto", None, true)?;
+        let data = crate::api::watch("aqz-KE-bpKQ", 720, "Auto", None, true, "original")?;
         let mut streams = data.streams.context(data.error)?;
         let ctx = egui::Context::default();
         for pos in [0., 42.] {
@@ -557,7 +557,7 @@ mod tests {
     #[test]
     #[ignore = "uses the bundled resolver and the default audio device at zero volume"]
     fn resolved_seek() -> Result<()> {
-        let mut streams = crate::api::fallback("aqz-KE-bpKQ", 1080)?;
+        let mut streams = crate::api::fallback("aqz-KE-bpKQ", 1080, "original")?;
         println!("resolver returned {} resolutions", streams.choices.len());
         ensure!(streams.select(720), "resolver quality switch failed");
         let player = Player::start(&egui::Context::default(), streams, 300., 0., false, 635.);

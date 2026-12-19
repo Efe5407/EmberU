@@ -4,8 +4,8 @@ AppId={{FCFC86B2-6D35-45A2-B6F1-87A46C57814E}
 AppName=Ember
 AppVersion={#Version}
 AppPublisher=Ember contributors
-AppPublisherURL=https://github.com/Jisakai/Ember
-AppSupportURL=https://github.com/Jisakai/Ember/issues
+AppPublisherURL=https://github.com/Efe5407/EmberU
+AppSupportURL=https://github.com/Efe5407/EmberU/issues
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -18,7 +18,7 @@ DisableDirPage=no
 Compression=zip/6
 SolidCompression=no
 CloseApplications=yes
-RestartApplications=no
+RestartApplications=yes
 #ifdef Sandbox
 DefaultDirName={src}\test-install\Ember
 OutputBaseFilename=Ember-Installer-Test
@@ -46,4 +46,6 @@ Name: "{userdesktop}\Ember"; Filename: "{app}\ember.exe"; WorkingDir: "{app}"; T
 #endif
 
 [Run]
-Filename: "{app}\ember.exe"; Description: "Launch Ember"; Flags: nowait postinstall skipifsilent
+#ifndef Sandbox
+Filename: "{app}\ember.exe"; Description: "Launch Ember"; Flags: nowait postinstall
+#endif
